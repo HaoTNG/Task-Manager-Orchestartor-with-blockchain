@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
@@ -53,6 +54,14 @@ public final class TaskDtos {
     public record AssignMembersRequest(@NotEmpty @Size(max = 50) List<@NotNull UUID> userIds) {
     }
 
+    public record CreateSubmissionRequest(@Size(max = 10000) String resultDescription) {
+    }
+
+    public record ReviewSubmissionRequest(
+            @NotNull Boolean approved,
+            @Size(max = 10000) String reviewComment) {
+    }
+
     public record TaskResponse(
             UUID id,
             UUID projectId,
@@ -83,6 +92,26 @@ public final class TaskDtos {
     public record TaskDetailsResponse(
             TaskResponse task,
             List<AssignmentResponse> assignments,
-            List<TaskResponse> subtasks) {
+            List<TaskResponse> subtasks,
+            List<SubmissionResponse> submissions) {
+    }
+
+    public record SubmissionResponse(
+            UUID id,
+            UUID taskId,
+            UUID submittedBy,
+            String resultDescription,
+            String approvalStatus,
+            UUID reviewedBy,
+            String reviewComment,
+            Instant submittedAt,
+            Instant reviewedAt,
+            List<ContributionAwardResponse> contributionAwards) {
+    }
+
+    public record ContributionAwardResponse(
+            UUID userId,
+            BigDecimal awardedStoryPoints,
+            Instant awardedAt) {
     }
 }

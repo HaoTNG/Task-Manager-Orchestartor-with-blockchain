@@ -91,6 +91,30 @@ class TaskIntegrationTest {
                         OR (assignment_status = 'REMOVED' AND removed_at IS NOT NULL))
                 )
                 """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS task_submissions (
+                                        id UUID PRIMARY KEY, task_id UUID NOT NULL REFERENCES tasks(id),
+                                        submitted_by UUID NOT NULL REFERENCES users(id), result_description CLOB,
+                                        approval_status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+                                        reviewed_by UUID REFERENCES users(id), review_comment CLOB,
+                                        submitted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        reviewed_at TIMESTAMP WITH TIME ZONE,
+                                        CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+                                        CHECK ((approval_status = 'PENDING' AND reviewed_by IS NULL AND reviewed_at IS NULL)
+                                                OR (approval_status IN ('APPROVED', 'REJECTED')
+                                                        AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)),
+                                        CHECK (approval_status <> 'REJECTED' OR
+                                                (review_comment IS NOT NULL AND length(trim(review_comment)) > 0))
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS submission_contribution_awards (
+                                        id UUID PRIMARY KEY, submission_id UUID NOT NULL REFERENCES task_submissions(id),
+                                        user_id UUID NOT NULL REFERENCES users(id), awarded_story_points NUMERIC(7, 2) NOT NULL,
+                                        awarded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        UNIQUE (submission_id, user_id), CHECK (awarded_story_points >= 0)
+                                )
+                                """);
     }
 
     @Test
@@ -191,6 +215,94 @@ class TaskIntegrationTest {
                 .andExpect(jsonPath("$.storyPoint").doesNotExist());
     }
 
+    @Test
+    void submissionRejectionPreservesHistoryAndApprovalAwardsPointsOnce() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UserSession coAssignee = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+        addMember(leader.token(), projectId, coAssignee.email());
+        JsonNode task = createTask(leader.token(), projectId, "Reviewable", null, 5);
+        UUID taskId = UUID.fromString(task.get("id").asText());
+        assign(leader.token(), taskId, member.userId(), coAssignee.userId());
+        acceptAssignment(member.token(), taskId);
+        acceptAssignment(coAssignee.token(), taskId);
+        updateStatus(member.token(), taskId, "IN_PROGRESS").andExpect(status().isOk());
+        updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
+
+        JsonNode firstSubmission = submit(member.token(), taskId, "First attempt");
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", firstSubmission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":false}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("REJECTION_REASON_REQUIRED"));
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", firstSubmission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":false,\"reviewComment\":\"Please include test results\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalStatus").value("REJECTED"));
+        assertThat(jdbc.queryForObject("SELECT status FROM tasks WHERE id = ?", String.class, taskId))
+                .isEqualTo("IN_PROGRESS");
+
+        updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
+        JsonNode secondSubmission = submit(member.token(), taskId, "Second attempt");
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", secondSubmission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":true,\"reviewComment\":\"Verified\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.contributionAwards.length()").value(2));
+        assertThat(jdbc.queryForObject("SELECT status FROM tasks WHERE id = ?", String.class, taskId))
+                .isEqualTo("DONE");
+        assertThat(jdbc.queryForObject("""
+                SELECT sum(awarded_story_points) FROM submission_contribution_awards WHERE submission_id = ?
+                """, java.math.BigDecimal.class, UUID.fromString(secondSubmission.get("id").asText())))
+                .isEqualByComparingTo("5.00");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM task_submissions WHERE task_id = ?", Integer.class,
+                taskId)).isEqualTo(2);
+        mvc.perform(get("/api/v1/tasks/{taskId}", taskId).header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.submissions.length()").value(2))
+                .andExpect(jsonPath("$.submissions[0].approvalStatus").value("APPROVED"));
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", secondSubmission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUBMISSION_ALREADY_REVIEWED"));
+    }
+
+    @Test
+    void onlyAcceptedAssigneesCanSubmitAndOnlyLeadersCanReview() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UserSession stranger = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+        UUID taskId = UUID.fromString(createTask(leader.token(), projectId, "Access", null, null)
+                .get("id").asText());
+        assign(leader.token(), taskId, member.userId());
+        updateStatus(leader.token(), taskId, "IN_PROGRESS").andExpect(status().isConflict());
+        acceptAssignment(member.token(), taskId);
+        updateStatus(member.token(), taskId, "IN_PROGRESS").andExpect(status().isOk());
+        updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
+        JsonNode submission = submit(member.token(), taskId, "Member work");
+
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", submission.get("id").asText())
+                        .header("Authorization", bearer(member.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":true}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/tasks/{taskId}/submissions", taskId)
+                        .header("Authorization", bearer(stranger.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resultDescription\":\"No access\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/v1/tasks/{taskId}/submissions", taskId)
+                        .header("Authorization", bearer(member.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resultDescription\":\"Duplicate pending\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUBMISSION_PENDING"));
+    }
+
     private UserSession registerAndLogin() throws Exception {
         String id = UUID.randomUUID().toString();
         String email = "task-user-" + id + "@example.test";
@@ -231,6 +343,28 @@ class TaskIntegrationTest {
                 .andExpect(status().isCreated()).andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString());
     }
+
+        private void assign(String token, UUID taskId, UUID... userIds) throws Exception {
+                String ids = java.util.Arrays.stream(userIds).map(id -> "\"" + id + "\"")
+                                .collect(java.util.stream.Collectors.joining(","));
+                mvc.perform(post("/api/v1/tasks/{taskId}/assignments", taskId)
+                                                .header("Authorization", bearer(token)).contentType(MediaType.APPLICATION_JSON)
+                                                .content("{\"userIds\":[" + ids + "]}"))
+                                .andExpect(status().isOk());
+        }
+
+        private void acceptAssignment(String token, UUID taskId) throws Exception {
+                mvc.perform(post("/api/v1/tasks/{taskId}/accept", taskId).header("Authorization", bearer(token)))
+                                .andExpect(status().isOk());
+        }
+
+        private JsonNode submit(String token, UUID taskId, String description) throws Exception {
+                MvcResult result = mvc.perform(post("/api/v1/tasks/{taskId}/submissions", taskId)
+                                                .header("Authorization", bearer(token)).contentType(MediaType.APPLICATION_JSON)
+                                                .content("{\"resultDescription\":\"" + description + "\"}"))
+                                .andExpect(status().isCreated()).andReturn();
+                return objectMapper.readTree(result.getResponse().getContentAsString());
+        }
 
     private ResultActions updateStatus(String token, UUID taskId, String taskStatus) throws Exception {
         return mvc.perform(patch("/api/v1/tasks/{taskId}/status", taskId)

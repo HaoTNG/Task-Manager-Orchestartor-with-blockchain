@@ -2,10 +2,13 @@ package com.taskorchestrator.task;
 
 import com.taskorchestrator.task.TaskDtos.AssignMembersRequest;
 import com.taskorchestrator.task.TaskDtos.CreateTaskRequest;
+import com.taskorchestrator.task.TaskDtos.CreateSubmissionRequest;
 import com.taskorchestrator.task.TaskDtos.Priority;
+import com.taskorchestrator.task.TaskDtos.ReviewSubmissionRequest;
 import com.taskorchestrator.task.TaskDtos.Status;
 import com.taskorchestrator.task.TaskDtos.TaskDetailsResponse;
 import com.taskorchestrator.task.TaskDtos.TaskResponse;
+import com.taskorchestrator.task.TaskDtos.SubmissionResponse;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskRequest;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskStatusRequest;
 import jakarta.validation.Valid;
@@ -87,6 +90,19 @@ public class TaskController {
     public TaskResponse updateStatus(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
             @Valid @RequestBody UpdateTaskStatusRequest request) {
         return tasks.updateStatus(userId(jwt), taskId, request);
+    }
+
+    @PostMapping("/tasks/{taskId}/submissions")
+    @ResponseStatus(HttpStatus.CREATED)
+    public SubmissionResponse submit(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @Valid @RequestBody CreateSubmissionRequest request) {
+        return tasks.submit(userId(jwt), taskId, request);
+    }
+
+    @PostMapping("/submissions/{submissionId}/review")
+    public SubmissionResponse review(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID submissionId,
+            @Valid @RequestBody ReviewSubmissionRequest request) {
+        return tasks.review(userId(jwt), submissionId, request);
     }
 
     private static UUID userId(Jwt jwt) {

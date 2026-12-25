@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User, Project/Membership/Invitation và Task CRUD/assignment/workflow cơ bản đã được hiện thực. Submission, comments, labels, attachments, audit, reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow cơ bản và Submission/Review đã được hiện thực. Comments, labels, attachments, audit, reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -49,12 +49,12 @@ Project/Membership/Invitation endpoints ở mục này đã được hiện th�
 - `POST /api/v1/projects/{projectId}/labels` — Tạo nhãn.
 - `POST /api/v1/tasks/{taskId}/labels/{labelId}` / `DELETE /api/v1/tasks/{taskId}/labels/{labelId}` — Gắn/gỡ nhãn.
 - `POST /api/v1/tasks/{taskId}/attachments` — Tải lên tệp tham khảo cho task (multipart, ≤ 25 MB).
-- `POST /api/v1/tasks/{taskId}/submissions` — Nộp bài (kèm mô tả & tệp bàn giao tùy chọn).
+- `POST /api/v1/tasks/{taskId}/submissions` — Nộp bài (kèm mô tả); chỉ assignment active đã accepted được nộp khi task ở `IN_REVIEW`, tối đa một submission `PENDING` mỗi task. Tệp bàn giao sẽ được hỗ trợ qua endpoint attachments khi triển khai.
 - `POST /api/v1/submissions/{submissionId}/attachments` — Đính kèm thêm tệp vào bài nộp.
 - `POST /api/v1/submissions/{submissionId}/review` — Review submission `PENDING` một lần: duyệt (`APPROVED`, task sang `DONE`) hoặc từ chối (`REJECTED`, bắt buộc lý do, task quay về `IN_PROGRESS`) (`LEADER`). Nộp lại tạo submission mới; lịch sử cũ được giữ.
 - `GET /api/v1/attachments/{attachmentId}/download` — Tải xuống tệp qua `StorageService` (kiểm tra quyền thành viên dự án).
 
-Các endpoint Task CRUD, member acceptance, assignment, status transition và claim đã được hiện thực. Task chỉ đọc được bởi thành viên active của project; mutation chỉ được phép khi project chưa archive. Chỉ `LEADER` tạo task gốc/chỉnh sửa/xóa task/phân công. Thành viên tạo sub-task, chỉ assignee có assignment active đã accepted mới được đổi trạng thái. Claim dùng row lock trên task và chỉ đổi `BACKLOG` sang `TODO` một lần. Submission, comments, labels, attachments và các endpoint còn lại trong mục này chưa được hiện thực.
+Các endpoint Task CRUD, member acceptance, assignment, status transition, claim và submission/review đã được hiện thực. Task chỉ đọc được bởi thành viên active của project; mutation chỉ được phép khi project chưa archive. Chỉ `LEADER` tạo task gốc/chỉnh sửa/xóa task/phân công và review submission. Thành viên tạo sub-task, chỉ assignee có assignment active đã accepted mới được đổi trạng thái hoặc nộp bài. Claim dùng row lock trên task và chỉ đổi `BACKLOG` sang `TODO` một lần. Khi duyệt, Story Point được chia cho các assignee active đã accepted và lưu thành contribution award; từ chối bắt buộc lý do, giữ lịch sử, trả task về `IN_PROGRESS` để nộp lại. Comments, labels, attachments và các endpoint còn lại trong mục này chưa được hiện thực.
 
 ## 5. Audit (`audit`)
 - `GET /api/v1/projects/{projectId}/audit-events` — Xem & lọc nhật ký hoạt động (`actorId`, `eventType`, `from`, `to`, phân trang).
@@ -72,7 +72,7 @@ Các endpoint Task CRUD, member acceptance, assignment, status transition và cl
 - Mọi mutation kiểm tra membership/role ở backend; project được archive thì không nhận mutation nghiệp vụ mới.
 - Một task có trạng thái chung cho mọi assignee. Assignment có trạng thái xác nhận riêng; chỉ assignment active đã accepted được cập nhật tiến độ và nộp bài.
 - Từ chối submission không sửa bản ghi cũ và phải tạo lại task ở `IN_PROGRESS`; mỗi task tối đa một submission `PENDING`.
-- Contribution Story Point phát sinh đúng một lần khi duyệt; điểm chia đều cho assignment đã accepted và được lưu thành award gắn với submission.
+- Contribution Story Point phát sinh đúng một lần khi duyệt; điểm chia đều cho assignment active đã accepted tại thời điểm review và được lưu thành award gắn với submission.
 - Invite token ngẫu nhiên chỉ dùng một lần; chỉ lưu hash, có hạn dùng, gắn email/project/role và phải được redeem bởi tài khoản có email khớp.
 - Deadline reminder được tạo một lần cho mỗi task/người nhận tại mốc 24 giờ trước hạn; thao tác tạo/gửi phải idempotent.
 - Upload giới hạn 25 MiB mỗi file. Download kiểm tra user còn là thành viên active của project chứa task/submission.
