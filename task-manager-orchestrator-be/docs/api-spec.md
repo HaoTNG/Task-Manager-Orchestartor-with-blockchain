@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow, Submission/Review, comments, labels, attachments, audit và reporting đã được hiện thực. Notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow, Submission/Review, comments, labels, attachments, audit, reporting và notification đã được hiện thực. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -68,9 +68,11 @@ Audit events cho thao tác chính của project, membership/invitation, task/wor
 Hai API report yêu cầu thành viên active của project. Dashboard tính task chưa xóa theo trạng thái, tổng số task đang mở, số task quá hạn chưa hoàn tất, task có deadline trong ngày UTC hiện tại và tối đa 10 audit events mới nhất. Contribution report cộng award Story Point đã lưu từ các submission được duyệt trong toàn bộ lịch sử; danh sách gồm các thành viên active, kể cả thành viên chưa có điểm, cùng số task hoàn tất có award cho thành viên đó. Không tính lại điểm từ assignment hiện tại.
 
 ## 7. Notification (`notification`)
-- `GET /api/v1/notifications` — Danh sách thông báo cá nhân.
-- `PATCH /api/v1/notifications/{notificationId}/read` — Đánh dấu đã đọc.
-- `POST /api/v1/notifications/read-all` — Đánh dấu tất cả đã đọc.
+- `GET /api/v1/notifications?page=0&size=20&unreadOnly=false` — Danh sách thông báo cá nhân, sắp xếp mới nhất trước; `size` tối đa 100.
+- `PATCH /api/v1/notifications/{notificationId}/read` — Đánh dấu đã đọc (chỉ chủ sở hữu thông báo; idempotent).
+- `POST /api/v1/notifications/read-all` — Đánh dấu tất cả thông báo cá nhân chưa đọc.
+
+Thông báo được tạo cùng transaction khi thành viên được phân công, hoặc khi submission của task được duyệt/từ chối. Deadline reminders được quét định kỳ (mặc định mỗi 60 giây, cấu hình qua `NOTIFICATION_REMINDER_SCAN_INTERVAL_MS`) và gửi một lần cho từng task/người được phân công khi còn 24 giờ; khóa duy nhất trên `(task_id, user_id, deadline_at)` và deduplication key bảo đảm không gửi trùng. Tất cả endpoint chỉ truy cập dữ liệu thuộc tài khoản JWT hiện tại.
 
 ## 8. Quy tắc giao dịch và trạng thái
 - Mọi mutation kiểm tra membership/role ở backend; project được archive thì không nhận mutation nghiệp vụ mới.

@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.taskorchestrator.notification.NotificationService;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -41,6 +42,9 @@ class TaskIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+        @Autowired
+        NotificationService notifications;
 
     @BeforeEach
     void createTaskTablesForH2() {
@@ -160,6 +164,28 @@ class TaskIntegrationTest {
                                         task_id UUID REFERENCES tasks(id), actor_id UUID NOT NULL REFERENCES users(id),
                                         event_type VARCHAR(80) NOT NULL, description CLOB, metadata CLOB NOT NULL,
                                         occurred_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS notifications (
+                                        id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id),
+                                        project_id UUID REFERENCES projects(id), task_id UUID REFERENCES tasks(id),
+                                        type VARCHAR(80) NOT NULL, title VARCHAR(200) NOT NULL, content CLOB,
+                                        is_read BOOLEAN NOT NULL DEFAULT FALSE, deduplication_key VARCHAR(200) UNIQUE,
+                                        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        read_at TIMESTAMP WITH TIME ZONE,
+                                        CHECK ((is_read AND read_at IS NOT NULL) OR (NOT is_read AND read_at IS NULL))
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS task_deadline_reminders (
+                                        id UUID PRIMARY KEY, task_id UUID NOT NULL REFERENCES tasks(id),
+                                        user_id UUID NOT NULL REFERENCES users(id),
+                                        deadline_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                                        reminder_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                                        sent_at TIMESTAMP WITH TIME ZONE,
+                                        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        UNIQUE (task_id, user_id, deadline_at)
                                 )
                                 """);
     }
@@ -486,6 +512,97 @@ class TaskIntegrationTest {
         mvc.perform(get("/api/v1/projects/{projectId}/contributions", projectId)
                         .header("Authorization", bearer(stranger.token())))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void notificationsArePrivateReadableAndGeneratedForAssignmentAndReview() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UserSession stranger = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+        UUID taskId = UUID.fromString(createTask(leader.token(), projectId, "Notification task", null, null)
+                .get("id").asText());
+        assign(leader.token(), taskId, member.userId());
+
+        MvcResult assignmentResult = mvc.perform(get("/api/v1/notifications")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].type").value("TASK_ASSIGNED"))
+                .andExpect(jsonPath("$.content[0].read").value(false))
+                .andReturn();
+        UUID notificationId = UUID.fromString(objectMapper.readTree(assignmentResult.getResponse().getContentAsString())
+                .get("content").get(0).get("id").asText());
+        mvc.perform(patch("/api/v1/notifications/{notificationId}/read", notificationId)
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isNotFound());
+        mvc.perform(patch("/api/v1/notifications/{notificationId}/read", notificationId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.read").value(true))
+                .andExpect(jsonPath("$.readAt").exists());
+        mvc.perform(get("/api/v1/notifications").param("unreadOnly", "true")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+
+        acceptAssignment(member.token(), taskId);
+        updateStatus(member.token(), taskId, "IN_PROGRESS").andExpect(status().isOk());
+        updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
+        JsonNode submission = submit(member.token(), taskId, "Submitted for review");
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", submission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":false,\"reviewComment\":\"Please add details\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/notifications").param("unreadOnly", "true")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].type").value("SUBMISSION_REJECTED"))
+                .andExpect(jsonPath("$.content[0].content").value(org.hamcrest.Matchers.containsString("Please add details")));
+        mvc.perform(post("/api/v1/notifications/read-all")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/notifications").param("unreadOnly", "true")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
+        JsonNode approvedSubmission = submit(member.token(), taskId, "Resubmitted successfully");
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", approvedSubmission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":true}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/notifications").param("unreadOnly", "true")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].type").value("SUBMISSION_APPROVED"));
+        mvc.perform(get("/api/v1/notifications")
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void deadlineReminderIsCreatedOnceForEachActiveAssignee() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+        UUID taskId = UUID.fromString(createTask(leader.token(), projectId, "Upcoming deadline", null, null)
+                .get("id").asText());
+        assign(leader.token(), taskId, member.userId());
+        Instant deadline = Instant.now().plusSeconds(23 * 60 * 60);
+        jdbc.update("UPDATE tasks SET deadline = ? WHERE id = ?", deadline, taskId);
+
+        notifications.processDeadlineReminders();
+        notifications.processDeadlineReminders();
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM task_deadline_reminders WHERE task_id = ?", Integer.class,
+                taskId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM task_deadline_reminders "
+                + "WHERE task_id = ? AND sent_at IS NOT NULL", Integer.class, taskId)).isEqualTo(1);
+        mvc.perform(get("/api/v1/notifications").param("unreadOnly", "true")
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications "
+                + "WHERE user_id = ? AND type = 'DEADLINE_REMINDER'", Integer.class, member.userId())).isEqualTo(1);
     }
 
     private UserSession registerAndLogin() throws Exception {

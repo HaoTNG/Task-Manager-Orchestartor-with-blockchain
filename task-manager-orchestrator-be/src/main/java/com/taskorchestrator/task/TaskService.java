@@ -22,8 +22,9 @@ import com.taskorchestrator.task.TaskDtos.TaskDetailsResponse;
 import com.taskorchestrator.task.TaskDtos.TaskResponse;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskRequest;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskStatusRequest;
-import com.taskorchestrator.user.UserService;
+import com.taskorchestrator.notification.NotificationService;
 import com.taskorchestrator.storage.StorageService;
+import com.taskorchestrator.user.UserService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.sql.ResultSet;
@@ -55,14 +56,16 @@ public class TaskService {
     private final UserService users;
     private final AuditEventWriter audit;
     private final StorageService storage;
+    private final NotificationService notifications;
 
     public TaskService(JdbcTemplate jdbc, ProjectService projects, UserService users, AuditEventWriter audit,
-            StorageService storage) {
+            StorageService storage, NotificationService notifications) {
         this.jdbc = jdbc;
         this.projects = projects;
         this.users = users;
         this.audit = audit;
         this.storage = storage;
+        this.notifications = notifications;
     }
 
     @Transactional
@@ -186,10 +189,13 @@ public class TaskService {
             users.requireActive(userId);
             projects.requireActiveProjectMember(userId, task.projectId());
             try {
+                UUID assignmentId = UUID.randomUUID();
                 jdbc.update("""
                         INSERT INTO task_assignments (id, task_id, assigned_by, assigned_to)
                         VALUES (?, ?, ?, ?)
-                        """, UUID.randomUUID(), taskId, actorId, userId);
+                        """, assignmentId, taskId, actorId, userId);
+                notifications.notifyUser(userId, task.projectId(), taskId, "TASK_ASSIGNED", "Task assigned to you",
+                        "You were assigned to task '%s'.".formatted(task.title()), "TASK_ASSIGNED:" + assignmentId);
             } catch (DuplicateKeyException exception) {
                 throw conflict("ASSIGNMENT_EXISTS", "User already has an active assignment for this task");
             }
@@ -340,6 +346,23 @@ public class TaskService {
                 """, approved ? "APPROVED" : "REJECTED", actorId, reviewComment, submissionId);
         if (reviewed == 0) {
             throw conflict("SUBMISSION_ALREADY_REVIEWED", "Submission has already been reviewed");
+        }
+        TaskResponse taskDetails = getTaskRow(submissionTask.taskId());
+        List<UUID> recipients = jdbc.query("""
+                SELECT a.assigned_to FROM task_assignments a
+                JOIN memberships m ON m.user_id = a.assigned_to AND m.project_id = ?
+                JOIN users u ON u.id = a.assigned_to AND u.is_active = TRUE
+                WHERE a.task_id = ? AND a.assignment_status = 'ACTIVE' AND m.membership_status = 'ACTIVE'
+                ORDER BY a.assigned_to
+                """, (rs, row) -> rs.getObject(1, UUID.class), task.projectId(), submissionTask.taskId());
+        for (UUID recipient : recipients) {
+            String type = approved ? "SUBMISSION_APPROVED" : "SUBMISSION_REJECTED";
+            String title = approved ? "Task submission approved" : "Task submission rejected";
+            String content = approved
+                    ? "Your submission for task '%s' was approved.".formatted(taskDetails.title())
+                    : "Your submission for task '%s' was rejected: %s".formatted(taskDetails.title(), reviewComment);
+            notifications.notifyUser(recipient, task.projectId(), submissionTask.taskId(), type, title, content,
+                    type + ":" + submissionId + ":" + recipient);
         }
         if (approved) {
             awardStoryPoints(submissionId, submissionTask.taskId());
