@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User endpoints đã được hiện thực ở lát cắt đầu tiên; các endpoint nghiệp vụ khác vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User và Project/Membership/Invitation endpoints đã được hiện thực. Các API nghiệp vụ khác vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -31,6 +31,8 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `POST /api/v1/projects/{projectId}/invitations/accept` — Chấp nhận lời mời hợp lệ; yêu cầu đăng nhập bằng đúng email được mời.
 - `POST /api/v1/projects/{projectId}/invitations/decline` — Từ chối lời mời hợp lệ.
 - `DELETE /api/v1/projects/{projectId}/invitations/{invitationId}` — Thu hồi lời mời đang chờ (`LEADER`).
+
+Project/Membership/Invitation endpoints ở mục này đã được hiện thực. Project chỉ đọc được bởi thành viên active; mọi mutation yêu cầu `LEADER` và project chưa archive. Thành viên được thêm trực tiếp phải có tài khoản active. Invitation token ngẫu nhiên được trả về đúng một lần, chỉ hash SHA-256 được lưu; token hết hạn sau 7 ngày và chỉ tài khoản có email trùng khớp mới được chấp nhận/từ chối.
 
 ## 4. Task (`task`) & Storage (`storage`)
 - `GET /api/v1/projects/{projectId}/tasks` — Danh sách task (lọc theo status, priority, assignee, label, backlog, view Kanban/List).

@@ -3,6 +3,7 @@ package com.taskorchestrator.user;
 import com.taskorchestrator.auth.ChangePasswordRequest;
 import com.taskorchestrator.common.ApiException;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -25,6 +26,10 @@ public class UserService {
     public User requireActive(UUID id) {
         return users.findByIdAndActiveTrue(id)
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "USER_INACTIVE", "Account is unavailable"));
+    }
+
+    public Optional<User> findActiveByEmail(String email) {
+        return users.findByEmailIgnoreCase(email).filter(User::isActive);
     }
 
     public UserResponse getProfile(UUID id) {
