@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow, Submission/Review, comments, labels, attachments và audit đã được hiện thực. Reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow, Submission/Review, comments, labels, attachments, audit và reporting đã được hiện thực. Notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -64,6 +64,8 @@ Audit events cho thao tác chính của project, membership/invitation, task/wor
 ## 6. Report (`report`)
 - `GET /api/v1/projects/{projectId}/dashboard` — Số liệu tổng quan dự án, hoạt động gần đây, việc hôm nay.
 - `GET /api/v1/projects/{projectId}/contributions` — Thống kê Story Point & hiệu suất thành viên.
+
+Hai API report yêu cầu thành viên active của project. Dashboard tính task chưa xóa theo trạng thái, tổng số task đang mở, số task quá hạn chưa hoàn tất, task có deadline trong ngày UTC hiện tại và tối đa 10 audit events mới nhất. Contribution report cộng award Story Point đã lưu từ các submission được duyệt trong toàn bộ lịch sử; danh sách gồm các thành viên active, kể cả thành viên chưa có điểm, cùng số task hoàn tất có award cho thành viên đó. Không tính lại điểm từ assignment hiện tại.
 
 ## 7. Notification (`notification`)
 - `GET /api/v1/notifications` — Danh sách thông báo cá nhân.

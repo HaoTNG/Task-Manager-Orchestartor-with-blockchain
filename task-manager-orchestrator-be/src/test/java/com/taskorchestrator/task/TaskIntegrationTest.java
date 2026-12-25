@@ -11,6 +11,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -423,6 +426,64 @@ class TaskIntegrationTest {
                 .andExpect(jsonPath("$.content[0].actorId").value(member.userId().toString()))
                 .andExpect(jsonPath("$.content[0].metadata").isMap());
         mvc.perform(get("/api/v1/projects/{projectId}/audit-events", projectId)
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void dashboardAndContributionReportsAggregateProjectDataAndEnforceMembership() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UserSession stranger = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+
+        UUID completedTaskId = UUID.fromString(createTask(leader.token(), projectId, "Completed report task", null, 5)
+                .get("id").asText());
+        assign(leader.token(), completedTaskId, member.userId());
+        acceptAssignment(member.token(), completedTaskId);
+        updateStatus(member.token(), completedTaskId, "IN_PROGRESS").andExpect(status().isOk());
+        updateStatus(member.token(), completedTaskId, "IN_REVIEW").andExpect(status().isOk());
+        JsonNode submission = submit(member.token(), completedTaskId, "Ready for reporting");
+        mvc.perform(post("/api/v1/submissions/{submissionId}/review", submission.get("id").asText())
+                        .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approved\":true}"))
+                .andExpect(status().isOk());
+
+        UUID dueTodayId = UUID.fromString(createTask(leader.token(), projectId, "Due today", null, null)
+                .get("id").asText());
+        UUID overdueId = UUID.fromString(createTask(leader.token(), projectId, "Overdue", null, null)
+                .get("id").asText());
+        Instant todayEnd = LocalDate.now(ZoneOffset.UTC).plusDays(1).atStartOfDay(ZoneOffset.UTC)
+                .toInstant().minusSeconds(1);
+        jdbc.update("UPDATE tasks SET deadline = ? WHERE id = ?", todayEnd, dueTodayId);
+        jdbc.update("UPDATE tasks SET deadline = ? WHERE id = ?", todayEnd.minusSeconds(2 * 24 * 60 * 60), overdueId);
+
+        mvc.perform(get("/api/v1/projects/{projectId}/dashboard", projectId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTasks").value(3))
+                .andExpect(jsonPath("$.openTasks").value(2))
+                .andExpect(jsonPath("$.overdueTasks").value(1))
+                .andExpect(jsonPath("$.tasksByStatus.DONE").value(1))
+                .andExpect(jsonPath("$.tasksByStatus.BACKLOG").value(2))
+                .andExpect(jsonPath("$.todayTasks.length()").value(1))
+                .andExpect(jsonPath("$.todayTasks[0].id").value(dueTodayId.toString()))
+                .andExpect(jsonPath("$.recentActivity.length()").isNumber());
+
+        mvc.perform(get("/api/v1/projects/{projectId}/contributions", projectId)
+                        .header("Authorization", bearer(leader.token())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalAwardedStoryPoints").value(5.0))
+                .andExpect(jsonPath("$.members[?(@.userId=='" + member.userId() + "')].awardedStoryPoints")
+                        .value(org.hamcrest.Matchers.contains(5.0)))
+                .andExpect(jsonPath("$.members[?(@.userId=='" + member.userId() + "')].completedTasks")
+                        .value(org.hamcrest.Matchers.contains(1)));
+
+        mvc.perform(get("/api/v1/projects/{projectId}/dashboard", projectId)
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/projects/{projectId}/contributions", projectId)
                         .header("Authorization", bearer(stranger.token())))
                 .andExpect(status().isNotFound());
     }
