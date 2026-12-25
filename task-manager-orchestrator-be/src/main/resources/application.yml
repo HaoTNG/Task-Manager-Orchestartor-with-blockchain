@@ -10,7 +10,7 @@ spring:
     password: ${DB_PASSWORD:change_me_local_only}
     driver-class-name: org.postgresql.Driver
   jpa:
-    # Chưa có migration V1__init.sql ở giai đoạn dựng khung; chuyển sang 'validate' khi có schema Flyway.
+    # Flyway owns the schema; Hibernate must not create or alter tables.
     hibernate:
       ddl-auto: ${JPA_DDL_AUTO:none}
     open-in-view: false
@@ -25,7 +25,7 @@ spring:
 
 app:
   jwt:
-    secret: ${JWT_SECRET:replace-with-at-least-32-chars-random-secret}
+    secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION_MS:86400000}
   storage:
     local-root: ${STORAGE_LOCAL_ROOT:./uploads}

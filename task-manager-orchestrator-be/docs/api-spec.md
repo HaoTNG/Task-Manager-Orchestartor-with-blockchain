@@ -3,11 +3,11 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> **Chưa triển khai ở giai đoạn dựng khung.** Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User endpoints đã được hiện thực ở lát cắt đầu tiên; các endpoint nghiệp vụ khác vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
-- `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`).
-- `POST /api/v1/auth/login` — Đăng nhập bằng `email` hoặc `username` + `password`, trả về JWT.
+- `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
+- `POST /api/v1/auth/login` — Đăng nhập bằng `identifier` (email hoặc username) + `password`, trả `accessToken`, `tokenType`, `expiresAt` và hồ sơ an toàn.
 - `POST /api/v1/auth/logout` — Đăng xuất phía client (xóa JWT); MVP dùng JWT stateless nên token còn hiệu lực đến khi hết hạn.
 
 ## 2. User (`user`)
@@ -15,6 +15,8 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `PATCH /api/v1/users/me` — Cập nhật hồ sơ (không cho sửa trường chỉ đọc).
 - `POST /api/v1/users/me/change-password` — Đổi mật khẩu.
 - `DELETE /api/v1/users/me` — Vô hiệu hóa tài khoản (soft-delete).
+
+`PATCH /api/v1/users/me` nhận các trường có thể sửa `fullname`, `phoneNumber`, `address`; `username` và `email` là chỉ đọc. Tất cả API ngoài đăng ký/đăng nhập và health/info yêu cầu `Authorization: Bearer <JWT>`. Token có HS256, thời hạn cấu hình được; tài khoản inactive không thể đăng nhập hoặc dùng JWT đã cấp.
 
 ## 3. Project (`project`)
 - `GET /api/v1/projects` — Danh sách dự án mà người dùng tham gia.
