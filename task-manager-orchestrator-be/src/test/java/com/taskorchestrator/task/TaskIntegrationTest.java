@@ -2,6 +2,8 @@ package com.taskorchestrator.task;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -16,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -113,6 +116,47 @@ class TaskIntegrationTest {
                                         user_id UUID NOT NULL REFERENCES users(id), awarded_story_points NUMERIC(7, 2) NOT NULL,
                                         awarded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
                                         UNIQUE (submission_id, user_id), CHECK (awarded_story_points >= 0)
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS task_comments (
+                                        id UUID PRIMARY KEY, task_id UUID NOT NULL REFERENCES tasks(id),
+                                        user_id UUID NOT NULL REFERENCES users(id), content CLOB NOT NULL,
+                                        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS labels (
+                                        id UUID PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id),
+                                        name VARCHAR(60) NOT NULL, color VARCHAR(16),
+                                            created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                            UNIQUE (project_id, name)
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS task_labels (
+                                        task_id UUID NOT NULL REFERENCES tasks(id), label_id UUID NOT NULL REFERENCES labels(id),
+                                        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        PRIMARY KEY (task_id, label_id)
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS attachments (
+                                        id UUID PRIMARY KEY, task_id UUID REFERENCES tasks(id),
+                                        submission_id UUID REFERENCES task_submissions(id), file_name VARCHAR(255) NOT NULL,
+                                            content_type VARCHAR(255) NOT NULL, file_size BIGINT NOT NULL, storage_key VARCHAR(512) NOT NULL UNIQUE,
+                                        uploaded_by UUID NOT NULL REFERENCES users(id),
+                                        uploaded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                        CHECK ((task_id IS NOT NULL) <> (submission_id IS NOT NULL)),
+                                        CHECK (file_size > 0 AND file_size <= 26214400)
+                                )
+                                """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS audit_events (
+                                        id UUID PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id),
+                                        task_id UUID REFERENCES tasks(id), actor_id UUID NOT NULL REFERENCES users(id),
+                                        event_type VARCHAR(80) NOT NULL, description CLOB, metadata CLOB NOT NULL,
+                                        occurred_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
                                 )
                                 """);
     }
@@ -232,6 +276,15 @@ class TaskIntegrationTest {
         updateStatus(member.token(), taskId, "IN_REVIEW").andExpect(status().isOk());
 
         JsonNode firstSubmission = submit(member.token(), taskId, "First attempt");
+        MockMultipartFile submissionFile = new MockMultipartFile("file", "results.txt", "text/plain",
+                "results".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        mvc.perform(multipart("/api/v1/submissions/{submissionId}/attachments", firstSubmission.get("id").asText())
+                        .file(submissionFile).header("Authorization", bearer(member.token())))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.submissionId").value(firstSubmission.get("id").asText()));
+        mvc.perform(multipart("/api/v1/submissions/{submissionId}/attachments", firstSubmission.get("id").asText())
+                        .file(submissionFile).header("Authorization", bearer(coAssignee.token())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SUBMISSION_OWNER_REQUIRED"));
         mvc.perform(post("/api/v1/submissions/{submissionId}/review", firstSubmission.get("id").asText())
                         .header("Authorization", bearer(leader.token())).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"approved\":false}"))
@@ -301,6 +354,77 @@ class TaskIntegrationTest {
                         .content("{\"resultDescription\":\"Duplicate pending\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("SUBMISSION_PENDING"));
+    }
+
+    @Test
+    void commentsLabelsAttachmentsAndProjectAuditAreScopedAndQueryable() throws Exception {
+        UserSession leader = registerAndLogin();
+        UserSession member = registerAndLogin();
+        UserSession stranger = registerAndLogin();
+        UUID projectId = createProject(leader.token());
+        addMember(leader.token(), projectId, member.email());
+        UUID taskId = UUID.fromString(createTask(leader.token(), projectId, "Supporting features", null, null)
+                .get("id").asText());
+
+        MvcResult createdLabel = mvc.perform(post("/api/v1/projects/{projectId}/labels", projectId)
+                        .header("Authorization", bearer(member.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Backend\",\"color\":\"#336699\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("Backend"))
+                .andReturn();
+        UUID labelId = UUID.fromString(objectMapper.readTree(createdLabel.getResponse().getContentAsString())
+                .get("id").asText());
+        mvc.perform(post("/api/v1/projects/{projectId}/labels", projectId)
+                        .header("Authorization", bearer(member.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Backend\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LABEL_EXISTS"));
+        mvc.perform(post("/api/v1/tasks/{taskId}/labels/{labelId}", taskId, labelId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isNoContent());
+        mvc.perform(post("/api/v1/tasks/{taskId}/labels/{labelId}", taskId, labelId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LABEL_ALREADY_ATTACHED"));
+        mvc.perform(get("/api/v1/projects/{projectId}/tasks", projectId).param("labelId", labelId.toString())
+                        .header("Authorization", bearer(leader.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(taskId.toString()));
+
+        mvc.perform(post("/api/v1/tasks/{taskId}/comments", taskId)
+                        .header("Authorization", bearer(member.token())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"  Looks good  \"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.content").value("Looks good"));
+
+        byte[] bytes = "private attachment bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        MockMultipartFile upload = new MockMultipartFile("file", "../../notes.txt", "text/plain", bytes);
+        MvcResult uploaded = mvc.perform(multipart("/api/v1/tasks/{taskId}/attachments", taskId).file(upload)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.fileName").value("notes.txt"))
+                .andReturn();
+        UUID attachmentId = UUID.fromString(objectMapper.readTree(uploaded.getResponse().getContentAsString())
+                .get("id").asText());
+        mvc.perform(get("/api/v1/attachments/{attachmentId}/download", attachmentId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isOk()).andExpect(result -> assertThat(result.getResponse().getContentAsByteArray())
+                        .isEqualTo(bytes));
+        mvc.perform(get("/api/v1/attachments/{attachmentId}/download", attachmentId)
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/tasks/{taskId}/labels/{labelId}", taskId, labelId)
+                        .header("Authorization", bearer(member.token())))
+                .andExpect(status().isNoContent());
+
+        mvc.perform(get("/api/v1/tasks/{taskId}", taskId).header("Authorization", bearer(leader.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.comments.length()").value(1))
+                .andExpect(jsonPath("$.labels.length()").value(0))
+                .andExpect(jsonPath("$.attachments.length()").value(1));
+        mvc.perform(get("/api/v1/projects/{projectId}/audit-events", projectId)
+                        .param("actorId", member.userId().toString()).param("eventType", "TASK_COMMENTED")
+                        .param("page", "0").param("size", "5")
+                        .header("Authorization", bearer(leader.token())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].actorId").value(member.userId().toString()))
+                .andExpect(jsonPath("$.content[0].metadata").isMap());
+        mvc.perform(get("/api/v1/projects/{projectId}/audit-events", projectId)
+                        .header("Authorization", bearer(stranger.token())))
+                .andExpect(status().isNotFound());
     }
 
     private UserSession registerAndLogin() throws Exception {

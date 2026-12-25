@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow cơ bản và Submission/Review đã được hiện thực. Comments, labels, attachments, audit, reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User, Project/Membership/Invitation, Task CRUD/assignment/workflow, Submission/Review, comments, labels, attachments và audit đã được hiện thực. Reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -35,7 +35,7 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 Project/Membership/Invitation endpoints ở mục này đã được hiện thực. Project chỉ đọc được bởi thành viên active; mọi mutation yêu cầu `LEADER` và project chưa archive. Thành viên được thêm trực tiếp phải có tài khoản active. Invitation token ngẫu nhiên được trả về đúng một lần, chỉ hash SHA-256 được lưu; token hết hạn sau 7 ngày và chỉ tài khoản có email trùng khớp mới được chấp nhận/từ chối.
 
 ## 4. Task (`task`) & Storage (`storage`)
-- `GET /api/v1/projects/{projectId}/tasks` — Danh sách task (lọc theo status, priority, assignee, label, backlog, view Kanban/List).
+- `GET /api/v1/projects/{projectId}/tasks` — Danh sách task (lọc theo `status`, `priority`, `assigneeId`, `labelId`; view Kanban/List được trình bày ở frontend).
 - `POST /api/v1/projects/{projectId}/tasks` — Tạo task gốc (`LEADER`) hoặc sub-task (`LEADER`/`MEMBER` khi có `parentTaskId`).
 - `GET /api/v1/tasks/{taskId}` — Chi tiết task (gồm sub-tasks, assignments, labels, comments, attachments, submissions).
 - `PATCH /api/v1/tasks/{taskId}` — Sửa thông tin task (`LEADER`); thành viên cập nhật trạng thái việc được giao qua endpoint status.
@@ -49,15 +49,17 @@ Project/Membership/Invitation endpoints ở mục này đã được hiện th�
 - `POST /api/v1/projects/{projectId}/labels` — Tạo nhãn.
 - `POST /api/v1/tasks/{taskId}/labels/{labelId}` / `DELETE /api/v1/tasks/{taskId}/labels/{labelId}` — Gắn/gỡ nhãn.
 - `POST /api/v1/tasks/{taskId}/attachments` — Tải lên tệp tham khảo cho task (multipart, ≤ 25 MB).
-- `POST /api/v1/tasks/{taskId}/submissions` — Nộp bài (kèm mô tả); chỉ assignment active đã accepted được nộp khi task ở `IN_REVIEW`, tối đa một submission `PENDING` mỗi task. Tệp bàn giao sẽ được hỗ trợ qua endpoint attachments khi triển khai.
-- `POST /api/v1/submissions/{submissionId}/attachments` — Đính kèm thêm tệp vào bài nộp.
+- `POST /api/v1/tasks/{taskId}/submissions` — Nộp bài (kèm mô tả); chỉ assignment active đã accepted được nộp khi task ở `IN_REVIEW`, tối đa một submission `PENDING` mỗi task.
+- `POST /api/v1/submissions/{submissionId}/attachments` — Đính kèm tệp bàn giao (multipart; chỉ tác giả submission).
 - `POST /api/v1/submissions/{submissionId}/review` — Review submission `PENDING` một lần: duyệt (`APPROVED`, task sang `DONE`) hoặc từ chối (`REJECTED`, bắt buộc lý do, task quay về `IN_PROGRESS`) (`LEADER`). Nộp lại tạo submission mới; lịch sử cũ được giữ.
 - `GET /api/v1/attachments/{attachmentId}/download` — Tải xuống tệp qua `StorageService` (kiểm tra quyền thành viên dự án).
 
-Các endpoint Task CRUD, member acceptance, assignment, status transition, claim và submission/review đã được hiện thực. Task chỉ đọc được bởi thành viên active của project; mutation chỉ được phép khi project chưa archive. Chỉ `LEADER` tạo task gốc/chỉnh sửa/xóa task/phân công và review submission. Thành viên tạo sub-task, chỉ assignee có assignment active đã accepted mới được đổi trạng thái hoặc nộp bài. Claim dùng row lock trên task và chỉ đổi `BACKLOG` sang `TODO` một lần. Khi duyệt, Story Point được chia cho các assignee active đã accepted và lưu thành contribution award; từ chối bắt buộc lý do, giữ lịch sử, trả task về `IN_PROGRESS` để nộp lại. Comments, labels, attachments và các endpoint còn lại trong mục này chưa được hiện thực.
+Các endpoint Task CRUD, member acceptance, assignment, status transition, claim, submission/review, comments, labels và attachments đã được hiện thực. Task/label/comment/attachment chỉ đọc hoặc thay đổi bởi thành viên active của project; mutation yêu cầu project chưa archive. Chỉ `LEADER` tạo task gốc/chỉnh sửa/xóa task/phân công và review submission. Thành viên tạo sub-task, chỉ assignee có assignment active đã accepted mới được đổi trạng thái hoặc nộp bài. Claim dùng row lock trên task và chỉ đổi `BACKLOG` sang `TODO` một lần. Khi duyệt, Story Point được chia cho các assignee active đã accepted và lưu thành contribution award; từ chối bắt buộc lý do, giữ lịch sử, trả task về `IN_PROGRESS` để nộp lại. Tệp lưu ngoài web root với storage key ngẫu nhiên; giới hạn 25 MiB/tệp. Submission attachment chỉ tác giả submission được tải lên. Lịch sử audit được ghi cùng transaction với thao tác nghiệp vụ.
 
 ## 5. Audit (`audit`)
-- `GET /api/v1/projects/{projectId}/audit-events` — Xem & lọc nhật ký hoạt động (`actorId`, `eventType`, `from`, `to`, phân trang).
+- `GET /api/v1/projects/{projectId}/audit-events` — Xem & lọc nhật ký hoạt động (`actorId`, `eventType`, `from`, `to`, `page` mặc định 0, `size` mặc định 20/tối đa 100); chỉ thành viên active của project.
+
+Audit events cho thao tác chính của project, membership/invitation, task/workflow, submission, comment, label và attachment đã được hiện thực; metadata không chứa nội dung tệp hoặc secret.
 
 ## 6. Report (`report`)
 - `GET /api/v1/projects/{projectId}/dashboard` — Số liệu tổng quan dự án, hoạt động gần đây, việc hôm nay.

@@ -84,6 +84,14 @@ class ProjectIntegrationTest {
                         CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'))
                 )
                 """);
+                jdbc.execute("""
+                                CREATE TABLE IF NOT EXISTS audit_events (
+                                        id UUID PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id), task_id UUID,
+                                        actor_id UUID NOT NULL REFERENCES users(id), event_type VARCHAR(80) NOT NULL,
+                                        description CLOB, metadata CLOB NOT NULL,
+                                        occurred_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                )
+                                """);
     }
 
     @Test

@@ -57,6 +57,12 @@ public final class TaskDtos {
     public record CreateSubmissionRequest(@Size(max = 10000) String resultDescription) {
     }
 
+        public record CreateCommentRequest(@NotBlank @Size(max = 10000) String content) {
+        }
+
+        public record CreateLabelRequest(@NotBlank @Size(max = 60) String name, @Size(max = 16) String color) {
+        }
+
     public record ReviewSubmissionRequest(
             @NotNull Boolean approved,
             @Size(max = 10000) String reviewComment) {
@@ -93,7 +99,20 @@ public final class TaskDtos {
             TaskResponse task,
             List<AssignmentResponse> assignments,
             List<TaskResponse> subtasks,
-            List<SubmissionResponse> submissions) {
+            List<SubmissionResponse> submissions,
+            List<CommentResponse> comments,
+            List<LabelResponse> labels,
+            List<AttachmentResponse> attachments) {
+    }
+
+    public record CommentResponse(UUID id, UUID taskId, UUID userId, String content, Instant createdAt) {
+    }
+
+    public record LabelResponse(UUID id, UUID projectId, String name, String color, Instant createdAt) {
+    }
+
+    public record AttachmentResponse(UUID id, UUID taskId, UUID submissionId, String fileName, String contentType,
+            long fileSize, UUID uploadedBy, Instant uploadedAt, String downloadUrl) {
     }
 
     public record SubmissionResponse(
@@ -106,7 +125,8 @@ public final class TaskDtos {
             String reviewComment,
             Instant submittedAt,
             Instant reviewedAt,
-            List<ContributionAwardResponse> contributionAwards) {
+            List<ContributionAwardResponse> contributionAwards,
+            List<AttachmentResponse> attachments) {
     }
 
     public record ContributionAwardResponse(

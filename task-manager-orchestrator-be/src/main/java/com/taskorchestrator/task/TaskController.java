@@ -1,20 +1,30 @@
 package com.taskorchestrator.task;
 
 import com.taskorchestrator.task.TaskDtos.AssignMembersRequest;
+import com.taskorchestrator.task.TaskDtos.AttachmentResponse;
+import com.taskorchestrator.task.TaskDtos.CommentResponse;
 import com.taskorchestrator.task.TaskDtos.CreateTaskRequest;
+import com.taskorchestrator.task.TaskDtos.CreateCommentRequest;
+import com.taskorchestrator.task.TaskDtos.CreateLabelRequest;
 import com.taskorchestrator.task.TaskDtos.CreateSubmissionRequest;
 import com.taskorchestrator.task.TaskDtos.Priority;
 import com.taskorchestrator.task.TaskDtos.ReviewSubmissionRequest;
 import com.taskorchestrator.task.TaskDtos.Status;
 import com.taskorchestrator.task.TaskDtos.TaskDetailsResponse;
 import com.taskorchestrator.task.TaskDtos.TaskResponse;
+import com.taskorchestrator.task.TaskDtos.LabelResponse;
 import com.taskorchestrator.task.TaskDtos.SubmissionResponse;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskRequest;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskStatusRequest;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
+import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -26,7 +36,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -42,8 +54,9 @@ public class TaskController {
     public List<TaskResponse> list(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID projectId,
             @RequestParam(required = false) Status status,
             @RequestParam(required = false) Priority priority,
-            @RequestParam(required = false) UUID assigneeId) {
-        return tasks.list(userId(jwt), projectId, status, priority, assigneeId);
+            @RequestParam(required = false) UUID assigneeId,
+            @RequestParam(required = false) UUID labelId) {
+        return tasks.list(userId(jwt), projectId, status, priority, assigneeId, labelId);
     }
 
     @PostMapping("/projects/{projectId}/tasks")
@@ -103,6 +116,67 @@ public class TaskController {
     public SubmissionResponse review(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID submissionId,
             @Valid @RequestBody ReviewSubmissionRequest request) {
         return tasks.review(userId(jwt), submissionId, request);
+    }
+
+    @PostMapping("/tasks/{taskId}/comments")
+    @ResponseStatus(HttpStatus.CREATED)
+    public CommentResponse addComment(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @Valid @RequestBody CreateCommentRequest request) {
+        return tasks.addComment(userId(jwt), taskId, request);
+    }
+
+    @GetMapping("/projects/{projectId}/labels")
+    public List<LabelResponse> listLabels(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID projectId) {
+        return tasks.listLabels(userId(jwt), projectId);
+    }
+
+    @PostMapping("/projects/{projectId}/labels")
+    @ResponseStatus(HttpStatus.CREATED)
+    public LabelResponse createLabel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID projectId,
+            @Valid @RequestBody CreateLabelRequest request) {
+        return tasks.createLabel(userId(jwt), projectId, request);
+    }
+
+    @PostMapping("/tasks/{taskId}/labels/{labelId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void addLabel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId, @PathVariable UUID labelId) {
+        tasks.addLabel(userId(jwt), taskId, labelId);
+    }
+
+    @DeleteMapping("/tasks/{taskId}/labels/{labelId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removeLabel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId, @PathVariable UUID labelId) {
+        tasks.removeLabel(userId(jwt), taskId, labelId);
+    }
+
+    @PostMapping(value = "/tasks/{taskId}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public AttachmentResponse uploadTaskAttachment(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @RequestPart("file") MultipartFile file) {
+        return tasks.uploadTaskAttachment(userId(jwt), taskId, file);
+    }
+
+    @PostMapping(value = "/submissions/{submissionId}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public AttachmentResponse uploadSubmissionAttachment(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID submissionId, @RequestPart("file") MultipartFile file) {
+        return tasks.uploadSubmissionAttachment(userId(jwt), submissionId, file);
+    }
+
+    @GetMapping("/attachments/{attachmentId}/download")
+    public ResponseEntity<byte[]> downloadAttachment(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID attachmentId) {
+        TaskService.AttachmentDownload download = tasks.downloadAttachment(userId(jwt), attachmentId);
+        MediaType contentType;
+        try {
+            contentType = MediaType.parseMediaType(download.contentType());
+        } catch (IllegalArgumentException exception) {
+            contentType = MediaType.APPLICATION_OCTET_STREAM;
+        }
+        return ResponseEntity.ok().contentType(contentType)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(download.fileName(), StandardCharsets.UTF_8).build().toString())
+                .body(download.content());
     }
 
     private static UUID userId(Jwt jwt) {

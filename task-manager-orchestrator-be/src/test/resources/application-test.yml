@@ -11,6 +11,8 @@ spring:
     enabled: false
 
 app:
+  storage:
+    local-root: ./target/test-uploads
   jwt:
     secret: test-only-jwt-signing-secret-at-least-32-bytes
     expiration-ms: 3600000

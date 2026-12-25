@@ -3,6 +3,7 @@ package com.taskorchestrator.project;
 import static com.taskorchestrator.project.ProjectDtos.Role.LEADER;
 
 import com.taskorchestrator.common.ApiException;
+import com.taskorchestrator.audit.AuditEventWriter;
 import com.taskorchestrator.project.ProjectDtos.AddMemberRequest;
 import com.taskorchestrator.project.ProjectDtos.CreateInvitationRequest;
 import com.taskorchestrator.project.ProjectDtos.CreateProjectRequest;
@@ -25,6 +26,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -43,10 +45,12 @@ public class ProjectService {
 
     private final JdbcTemplate jdbc;
     private final UserService users;
+    private final AuditEventWriter audit;
 
-    public ProjectService(JdbcTemplate jdbc, UserService users) {
+    public ProjectService(JdbcTemplate jdbc, UserService users, AuditEventWriter audit) {
         this.jdbc = jdbc;
         this.users = users;
+        this.audit = audit;
     }
 
     @Transactional
@@ -65,6 +69,8 @@ public class ProjectService {
                 INSERT INTO memberships (user_id, project_id, project_role, membership_status, joined_at)
                 VALUES (?, ?, 'LEADER', 'ACTIVE', now())
                 """, actorId, projectId);
+            audit.record(projectId, null, actorId, "PROJECT_CREATED", "Created project: " + name,
+                Map.of("projectName", name));
         return getProjectRow(projectId, actorId);
     }
 
@@ -119,6 +125,8 @@ public class ProjectService {
                 ? current.description() : cleanDescription(request.description());
         jdbc.update("UPDATE projects SET project_name = ?, description = ?, updated_at = now() WHERE id = ?",
                 name, description, projectId);
+        audit.record(projectId, null, actorId, "PROJECT_UPDATED", "Updated project: " + name,
+            Map.of("projectName", name));
         return getProjectRow(projectId, actorId);
     }
 
@@ -127,6 +135,7 @@ public class ProjectService {
         requireLeader(actorId, projectId, true);
         jdbc.update("UPDATE projects SET status = 'ARCHIVED', archived_at = now(), updated_at = now() WHERE id = ?",
                 projectId);
+        audit.record(projectId, null, actorId, "PROJECT_ARCHIVED", "Archived project", Map.of());
     }
 
     public List<MemberResponse> listMembers(UUID actorId, UUID projectId) {
@@ -148,6 +157,8 @@ public class ProjectService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND",
                         "No active account exists for this email"));
         upsertMembership(user.getId(), projectId, request.role());
+        audit.record(projectId, null, actorId, "PROJECT_MEMBER_ADDED", "Added project member",
+            Map.of("userId", user.getId().toString(), "role", request.role().name()));
         return findMember(projectId, user.getId());
     }
 
@@ -166,6 +177,8 @@ public class ProjectService {
         }
         jdbc.update("UPDATE memberships SET project_role = ?, updated_at = now() WHERE project_id = ? AND user_id = ?",
                 request.role().name(), projectId, userId);
+        audit.record(projectId, null, actorId, "PROJECT_MEMBER_ROLE_CHANGED", "Changed project member role",
+            Map.of("userId", userId.toString(), "role", request.role().name()));
         return findMember(projectId, userId);
     }
 
@@ -200,6 +213,8 @@ public class ProjectService {
         } catch (DuplicateKeyException exception) {
             throw conflict("INVITATION_PENDING", "A pending invitation already exists for this email");
         }
+        audit.record(projectId, null, actorId, "PROJECT_INVITATION_CREATED", "Created project invitation",
+            Map.of("invitationId", invitationId.toString(), "email", email, "role", request.role().name()));
         return new InvitationResponse(invitationId, projectId, email, request.role(), "PENDING", expiresAt, token);
     }
 
@@ -226,6 +241,8 @@ public class ProjectService {
                 WHERE id = ? AND status = 'PENDING'
                 """, actorId, invitation.id());
         upsertMembership(actorId, projectId, invitation.role());
+        audit.record(projectId, null, actorId, "PROJECT_INVITATION_ACCEPTED", "Accepted project invitation",
+            Map.of("invitationId", invitation.id().toString()));
     }
 
     @Transactional
@@ -241,6 +258,8 @@ public class ProjectService {
         }
         jdbc.update("UPDATE project_invitations SET status = 'DECLINED', responded_at = now() WHERE id = ?",
                 invitation.id());
+        audit.record(projectId, null, actorId, "PROJECT_INVITATION_DECLINED", "Declined project invitation",
+            Map.of("invitationId", invitation.id().toString()));
     }
 
     @Transactional
@@ -253,6 +272,8 @@ public class ProjectService {
         if (updated == 0) {
             throw notFound("INVITATION_NOT_FOUND", "Pending invitation was not found");
         }
+        audit.record(projectId, null, actorId, "PROJECT_INVITATION_REVOKED", "Revoked project invitation",
+            Map.of("invitationId", invitationId.toString()));
     }
 
     private void upsertMembership(UUID userId, UUID projectId, ProjectDtos.Role role) {

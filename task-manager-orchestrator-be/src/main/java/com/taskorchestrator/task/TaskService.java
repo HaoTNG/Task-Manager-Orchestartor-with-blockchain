@@ -1,11 +1,17 @@
 package com.taskorchestrator.task;
 
 import com.taskorchestrator.common.ApiException;
+import com.taskorchestrator.audit.AuditEventWriter;
 import com.taskorchestrator.project.ProjectDtos;
 import com.taskorchestrator.project.ProjectService;
 import com.taskorchestrator.task.TaskDtos.AssignMembersRequest;
 import com.taskorchestrator.task.TaskDtos.AssignmentResponse;
+import com.taskorchestrator.task.TaskDtos.AttachmentResponse;
+import com.taskorchestrator.task.TaskDtos.CommentResponse;
 import com.taskorchestrator.task.TaskDtos.ContributionAwardResponse;
+import com.taskorchestrator.task.TaskDtos.CreateCommentRequest;
+import com.taskorchestrator.task.TaskDtos.CreateLabelRequest;
+import com.taskorchestrator.task.TaskDtos.LabelResponse;
 import com.taskorchestrator.task.TaskDtos.CreateTaskRequest;
 import com.taskorchestrator.task.TaskDtos.CreateSubmissionRequest;
 import com.taskorchestrator.task.TaskDtos.Priority;
@@ -17,6 +23,9 @@ import com.taskorchestrator.task.TaskDtos.TaskResponse;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskRequest;
 import com.taskorchestrator.task.TaskDtos.UpdateTaskStatusRequest;
 import com.taskorchestrator.user.UserService;
+import com.taskorchestrator.storage.StorageService;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.math.BigDecimal;
@@ -24,12 +33,16 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @Transactional(readOnly = true)
@@ -40,11 +53,16 @@ public class TaskService {
     private final JdbcTemplate jdbc;
     private final ProjectService projects;
     private final UserService users;
+    private final AuditEventWriter audit;
+    private final StorageService storage;
 
-    public TaskService(JdbcTemplate jdbc, ProjectService projects, UserService users) {
+    public TaskService(JdbcTemplate jdbc, ProjectService projects, UserService users, AuditEventWriter audit,
+            StorageService storage) {
         this.jdbc = jdbc;
         this.projects = projects;
         this.users = users;
+        this.audit = audit;
+        this.storage = storage;
     }
 
     @Transactional
@@ -70,11 +88,13 @@ public class TaskService {
                 """, taskId, projectId, request.parentTaskId(), title, clean(request.description()),
                 request.priority() == null ? Priority.MEDIUM.name() : request.priority().name(),
                 request.deadline(), request.storyPoint(), actorId);
+            audit.record(projectId, taskId, actorId, "TASK_CREATED", "Created task: " + title,
+                Map.of("title", title, "parentTaskId", request.parentTaskId() == null ? "" : request.parentTaskId()));
         return getTaskRow(taskId);
     }
 
     public List<TaskResponse> list(UUID actorId, UUID projectId, Status status, Priority priority,
-            UUID assigneeId) {
+            UUID assigneeId, UUID labelId) {
         projects.getActiveProjectMemberRole(actorId, projectId);
         StringBuilder sql = new StringBuilder("""
                 SELECT t.* FROM tasks t
@@ -95,6 +115,11 @@ public class TaskService {
                     .append("AND a.assigned_to = ? AND a.assignment_status = 'ACTIVE')");
             args.add(assigneeId);
         }
+        if (labelId != null) {
+            sql.append(" AND EXISTS (SELECT 1 FROM task_labels tl JOIN labels l ON l.id = tl.label_id ")
+                    .append("WHERE tl.task_id = t.id AND l.id = ? AND l.project_id = t.project_id)");
+            args.add(labelId);
+        }
         sql.append(" ORDER BY t.created_at DESC, t.id");
         return jdbc.query(sql.toString(), TaskService::taskResponse, args.toArray());
     }
@@ -111,7 +136,10 @@ public class TaskService {
                 ORDER BY created_at, id
                 """, TaskService::taskResponse, taskId);
         List<SubmissionResponse> submissions = listSubmissions(taskId);
-        return new TaskDetailsResponse(task, assignments, subtasks, submissions);
+        List<CommentResponse> comments = listComments(taskId);
+        List<LabelResponse> labels = listTaskLabels(taskId);
+        List<AttachmentResponse> attachments = listTaskAttachments(taskId);
+        return new TaskDetailsResponse(task, assignments, subtasks, submissions, comments, labels, attachments);
     }
 
     @Transactional
@@ -138,14 +166,17 @@ public class TaskService {
                                  updated_at = now(), version = version + 1
                 WHERE id = ? AND deleted_at IS NULL
                 """, title, description, priority.name(), deadline, storyPoint, taskId);
+            audit.record(current.projectId(), taskId, actorId, "TASK_UPDATED", "Updated task: " + title,
+                Map.of("title", title));
         return getTaskRow(taskId);
     }
 
     @Transactional
     public void delete(UUID actorId, UUID taskId) {
-        requireTaskForLeader(actorId, taskId);
+        TaskResponse task = requireTaskForLeader(actorId, taskId);
         jdbc.update("UPDATE tasks SET deleted_at = now(), updated_at = now(), version = version + 1 WHERE id = ?",
                 taskId);
+        audit.record(task.projectId(), taskId, actorId, "TASK_DELETED", "Deleted task: " + task.title(), Map.of());
     }
 
     @Transactional
@@ -164,6 +195,8 @@ public class TaskService {
             }
         }
         jdbc.update("UPDATE tasks SET updated_at = now(), version = version + 1 WHERE id = ?", taskId);
+        audit.record(task.projectId(), taskId, actorId, "TASK_ASSIGNED", "Assigned task members",
+            Map.of("userIds", request.userIds().stream().map(UUID::toString).toList()));
         return getTaskRow(taskId);
     }
 
@@ -187,6 +220,7 @@ public class TaskService {
                 UPDATE tasks SET status = 'TODO', updated_at = now(), version = version + 1
                 WHERE id = ? AND status = 'BACKLOG' AND deleted_at IS NULL
                 """, taskId);
+            audit.record(row.projectId(), taskId, actorId, "TASK_CLAIMED", "Claimed task from backlog", Map.of());
         return getTaskRow(taskId);
     }
 
@@ -208,19 +242,21 @@ public class TaskService {
                     WHERE id = ? AND status = 'BACKLOG' AND deleted_at IS NULL
                     """, taskId);
         }
+        audit.record(row.projectId(), taskId, actorId, "TASK_ASSIGNMENT_ACCEPTED", "Accepted task assignment",
+            Map.of());
         return getTaskRow(taskId);
     }
 
     @Transactional
     public TaskResponse updateStatus(UUID actorId, UUID taskId, UpdateTaskStatusRequest request) {
-                TaskRow row = lockTask(taskId);
-                ProjectDtos.Role role = projects.requireActiveProjectMember(actorId, row.projectId());
-                TaskResponse current = getTaskRow(taskId);
-                boolean assignedAndAccepted = jdbc.queryForObject("""
-                                SELECT EXISTS (SELECT 1 FROM task_assignments
-                                WHERE task_id = ? AND assigned_to = ? AND assignment_status = 'ACTIVE'
-                                    AND acceptance_status = 'ACCEPTED')
-                                """, Boolean.class, taskId, actorId);
+        TaskRow row = lockTask(taskId);
+        ProjectDtos.Role role = projects.requireActiveProjectMember(actorId, row.projectId());
+        TaskResponse current = getTaskRow(taskId);
+        boolean assignedAndAccepted = jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM task_assignments
+                WHERE task_id = ? AND assigned_to = ? AND assignment_status = 'ACTIVE'
+                    AND acceptance_status = 'ACCEPTED')
+                """, Boolean.class, taskId, actorId);
         if (role != ProjectDtos.Role.LEADER && !Boolean.TRUE.equals(assignedAndAccepted)) {
             throw forbidden("ACCEPTED_ASSIGNMENT_REQUIRED", "An accepted active assignment is required");
         }
@@ -233,6 +269,8 @@ public class TaskService {
                 UPDATE tasks SET status = ?, updated_at = now(), version = version + 1
                 WHERE id = ? AND status = ? AND deleted_at IS NULL
                 """, request.status().name(), taskId, current.status().name());
+        audit.record(row.projectId(), taskId, actorId, "TASK_STATUS_CHANGED", "Changed task status",
+                Map.of("from", current.status().name(), "to", request.status().name()));
         return getTaskRow(taskId);
     }
 
@@ -268,6 +306,8 @@ public class TaskService {
         } catch (DuplicateKeyException exception) {
             throw conflict("SUBMISSION_PENDING", "A pending submission already exists for this task");
         }
+        audit.record(task.projectId(), taskId, actorId, "SUBMISSION_CREATED", "Submitted task result",
+            Map.of("submissionId", submissionId.toString()));
         return getSubmission(submissionId);
     }
 
@@ -313,7 +353,273 @@ public class TaskService {
                     WHERE id = ? AND status = 'IN_REVIEW'
                     """, submissionTask.taskId());
         }
+                audit.record(task.projectId(), submissionTask.taskId(), actorId,
+                    approved ? "SUBMISSION_APPROVED" : "SUBMISSION_REJECTED",
+                    approved ? "Approved task submission" : "Rejected task submission",
+                    Map.of("submissionId", submissionId.toString()));
         return getSubmission(submissionId);
+    }
+
+    @Transactional
+    public CommentResponse addComment(UUID actorId, UUID taskId, CreateCommentRequest request) {
+        TaskResponse task = requireTaskForActiveProjectMember(actorId, taskId);
+        String content = request.content().trim();
+        if (!StringUtils.hasText(content)) {
+            throw badRequest("INVALID_COMMENT", "Comment content cannot be blank");
+        }
+        UUID commentId = UUID.randomUUID();
+        jdbc.update("INSERT INTO task_comments (id, task_id, user_id, content) VALUES (?, ?, ?, ?)",
+                commentId, taskId, actorId, content);
+        audit.record(task.projectId(), taskId, actorId, "TASK_COMMENTED", "Added a task comment", Map.of());
+        return findComment(commentId);
+    }
+
+    @Transactional
+    public LabelResponse createLabel(UUID actorId, UUID projectId, CreateLabelRequest request) {
+        projects.requireActiveProjectMember(actorId, projectId);
+        String name = request.name().trim();
+        String color = clean(request.color());
+        if (!StringUtils.hasText(name)) {
+            throw badRequest("INVALID_LABEL_NAME", "Label name cannot be blank");
+        }
+        if (color != null && !color.matches("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{1,16}")) {
+            throw badRequest("INVALID_LABEL_COLOR", "Label color must be a hex color or a simple color name");
+        }
+        UUID labelId = UUID.randomUUID();
+        try {
+            jdbc.update("INSERT INTO labels (id, project_id, name, color) VALUES (?, ?, ?, ?)",
+                    labelId, projectId, name, color);
+        } catch (DuplicateKeyException exception) {
+            throw conflict("LABEL_EXISTS", "A label with this name already exists in the project");
+        }
+        audit.record(projectId, null, actorId, "LABEL_CREATED", "Created label: " + name,
+                Map.of("labelId", labelId.toString(), "name", name));
+        return findLabel(labelId);
+    }
+
+    public List<LabelResponse> listLabels(UUID actorId, UUID projectId) {
+        projects.getActiveProjectMemberRole(actorId, projectId);
+        return jdbc.query("""
+                SELECT id, project_id, name, color, created_at FROM labels WHERE project_id = ?
+                ORDER BY lower(name), id
+                """, TaskService::labelResponse, projectId);
+    }
+
+    @Transactional
+    public void addLabel(UUID actorId, UUID taskId, UUID labelId) {
+        TaskResponse task = requireTaskForActiveProjectMember(actorId, taskId);
+        LabelResponse label = findLabel(labelId);
+        if (!task.projectId().equals(label.projectId())) {
+            throw notFound("LABEL_NOT_FOUND", "Label was not found in this project");
+        }
+        try {
+            jdbc.update("INSERT INTO task_labels (task_id, label_id) VALUES (?, ?)", taskId, labelId);
+        } catch (DuplicateKeyException exception) {
+            throw conflict("LABEL_ALREADY_ATTACHED", "Label is already attached to this task");
+        }
+        audit.record(task.projectId(), taskId, actorId, "TASK_LABEL_ADDED", "Added label: " + label.name(),
+                Map.of("labelId", labelId.toString()));
+    }
+
+    @Transactional
+    public void removeLabel(UUID actorId, UUID taskId, UUID labelId) {
+        TaskResponse task = requireTaskForActiveProjectMember(actorId, taskId);
+        int removed = jdbc.update("""
+                DELETE FROM task_labels WHERE task_id = ? AND label_id = ? AND EXISTS (
+                    SELECT 1 FROM labels WHERE id = ? AND project_id = ?)
+                """, taskId, labelId, labelId, task.projectId());
+        if (removed == 0) {
+            throw notFound("TASK_LABEL_NOT_FOUND", "Label association was not found");
+        }
+        audit.record(task.projectId(), taskId, actorId, "TASK_LABEL_REMOVED", "Removed label from task",
+                Map.of("labelId", labelId.toString()));
+    }
+
+    @Transactional
+    public AttachmentResponse uploadTaskAttachment(UUID actorId, UUID taskId, MultipartFile file) {
+        TaskResponse task = requireTaskForActiveProjectMember(actorId, taskId);
+        AttachmentResponse attachment = storeAttachment(actorId, taskId, null, file);
+        audit.record(task.projectId(), taskId, actorId, "TASK_ATTACHMENT_UPLOADED", "Uploaded task attachment",
+                Map.of("attachmentId", attachment.id().toString(), "fileName", attachment.fileName()));
+        return attachment;
+    }
+
+    @Transactional
+    public AttachmentResponse uploadSubmissionAttachment(UUID actorId, UUID submissionId, MultipartFile file) {
+        SubmissionTask submission = findSubmissionTask(submissionId);
+        TaskResponse task = requireTaskForActiveProjectMember(actorId, submission.taskId());
+        UUID submitter = jdbc.queryForObject("SELECT submitted_by FROM task_submissions WHERE id = ?",
+                UUID.class, submissionId);
+        if (!actorId.equals(submitter)) {
+            throw forbidden("SUBMISSION_OWNER_REQUIRED", "Only the submission author can upload its attachments");
+        }
+        AttachmentResponse attachment = storeAttachment(actorId, null, submissionId, file);
+        audit.record(task.projectId(), submission.taskId(), actorId, "SUBMISSION_ATTACHMENT_UPLOADED",
+                "Uploaded submission attachment", Map.of("attachmentId", attachment.id().toString(),
+                        "submissionId", submissionId.toString()));
+        return attachment;
+    }
+
+    public AttachmentDownload downloadAttachment(UUID actorId, UUID attachmentId) {
+        List<AttachmentRow> rows = jdbc.query("""
+                SELECT id, task_id, submission_id, file_name, content_type, file_size, uploaded_by, uploaded_at,
+                       storage_key FROM attachments WHERE id = ?
+                """, (rs, row) -> new AttachmentRow(rs.getObject("id", UUID.class),
+                rs.getObject("task_id", UUID.class), rs.getObject("submission_id", UUID.class),
+                rs.getString("file_name"), rs.getString("content_type"), rs.getLong("file_size"),
+                rs.getObject("uploaded_by", UUID.class), rs.getTimestamp("uploaded_at").toInstant(),
+                rs.getString("storage_key")), attachmentId);
+        if (rows.isEmpty()) {
+            throw notFound("ATTACHMENT_NOT_FOUND", "Attachment was not found");
+        }
+        AttachmentRow row = rows.getFirst();
+        UUID taskId = row.taskId() == null ? findSubmissionTask(row.submissionId()).taskId() : row.taskId();
+        requireTaskForMember(actorId, taskId);
+        try {
+            byte[] content = Files.readAllBytes(storage.resolve(row.storageKey()));
+            return new AttachmentDownload(content, row.fileName(), row.contentType());
+        } catch (IOException exception) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "ATTACHMENT_READ_FAILED",
+                    "Attachment could not be read");
+        }
+    }
+
+    private AttachmentResponse storeAttachment(UUID actorId, UUID taskId, UUID submissionId, MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw badRequest("EMPTY_ATTACHMENT", "Attachment file must not be empty");
+        }
+        if (file.getSize() > 25L * 1024 * 1024) {
+            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "ATTACHMENT_TOO_LARGE", "Maximum file size is 25 MiB");
+        }
+        String originalName = file.getOriginalFilename() == null ? "attachment"
+            : file.getOriginalFilename().replace('\\', '/');
+        String fileName = originalName.substring(originalName.lastIndexOf('/') + 1);
+        if (!StringUtils.hasText(fileName) || fileName.length() > 255 || fileName.contains("\r")
+            || fileName.chars().anyMatch(Character::isISOControl)) {
+            throw badRequest("INVALID_ATTACHMENT_NAME", "Attachment file name is invalid");
+        }
+        String contentType = clean(file.getContentType());
+        if (contentType == null || contentType.length() > 255) {
+            contentType = "application/octet-stream";
+        }
+        String storageKey;
+        try {
+            storageKey = storage.store(file.getBytes());
+        } catch (IOException exception) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "ATTACHMENT_STORE_FAILED",
+                    "Attachment could not be stored");
+        }
+        UUID attachmentId = UUID.randomUUID();
+        try {
+            jdbc.update("""
+                    INSERT INTO attachments (id, task_id, submission_id, file_name, content_type, file_size,
+                                             storage_key, uploaded_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, attachmentId, taskId, submissionId, fileName, contentType, file.getSize(), storageKey,
+                    actorId);
+        } catch (RuntimeException exception) {
+            try {
+                storage.delete(storageKey);
+            } catch (IOException cleanupException) {
+                exception.addSuppressed(cleanupException);
+            }
+            throw exception;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        try {
+                            storage.delete(storageKey);
+                        } catch (IOException ignored) {
+                            // Leave cleanup to operational storage maintenance if rollback cleanup fails.
+                        }
+                    }
+                }
+            });
+        }
+        return findAttachment(attachmentId);
+    }
+
+    private CommentResponse findComment(UUID commentId) {
+        return jdbc.queryForObject("""
+                SELECT id, task_id, user_id, content, created_at FROM task_comments WHERE id = ?
+                """, (rs, row) -> new CommentResponse(rs.getObject("id", UUID.class),
+                rs.getObject("task_id", UUID.class), rs.getObject("user_id", UUID.class),
+                rs.getString("content"), rs.getTimestamp("created_at").toInstant()), commentId);
+    }
+
+    private List<CommentResponse> listComments(UUID taskId) {
+        return jdbc.query("""
+                SELECT id, task_id, user_id, content, created_at FROM task_comments WHERE task_id = ?
+                ORDER BY created_at, id
+                """, (rs, row) -> new CommentResponse(rs.getObject("id", UUID.class),
+                rs.getObject("task_id", UUID.class), rs.getObject("user_id", UUID.class),
+                rs.getString("content"), rs.getTimestamp("created_at").toInstant()), taskId);
+    }
+
+    private LabelResponse findLabel(UUID labelId) {
+        List<LabelResponse> rows = jdbc.query("""
+                SELECT id, project_id, name, color, created_at FROM labels WHERE id = ?
+                """, TaskService::labelResponse, labelId);
+        if (rows.isEmpty()) {
+            throw notFound("LABEL_NOT_FOUND", "Label was not found");
+        }
+        return rows.getFirst();
+    }
+
+    private List<LabelResponse> listTaskLabels(UUID taskId) {
+        return jdbc.query("""
+                SELECT l.id, l.project_id, l.name, l.color, l.created_at
+                FROM task_labels tl JOIN labels l ON l.id = tl.label_id
+                WHERE tl.task_id = ? ORDER BY lower(l.name), l.id
+                """, TaskService::labelResponse, taskId);
+    }
+
+    private List<AttachmentResponse> listTaskAttachments(UUID taskId) {
+        return listAttachments("task_id", taskId);
+    }
+
+    private List<AttachmentResponse> listAttachments(String parentColumn, UUID parentId) {
+        if (!"task_id".equals(parentColumn) && !"submission_id".equals(parentColumn)) {
+            throw new IllegalArgumentException("Unsupported attachment parent column");
+        }
+        return jdbc.query("""
+                SELECT id, task_id, submission_id, file_name, content_type, file_size, uploaded_by, uploaded_at
+                FROM attachments""" + " WHERE " + parentColumn + " = ? ORDER BY uploaded_at, id", (rs, row) ->
+                new AttachmentResponse(rs.getObject("id", UUID.class), rs.getObject("task_id", UUID.class),
+                        rs.getObject("submission_id", UUID.class), rs.getString("file_name"),
+                        rs.getString("content_type"), rs.getLong("file_size"),
+                        rs.getObject("uploaded_by", UUID.class), rs.getTimestamp("uploaded_at").toInstant(),
+                        "/api/v1/attachments/" + rs.getObject("id", UUID.class) + "/download"), parentId);
+    }
+
+    private AttachmentResponse findAttachment(UUID attachmentId) {
+        List<AttachmentResponse> rows = jdbc.query("""
+                SELECT id, task_id, submission_id, file_name, content_type, file_size, uploaded_by, uploaded_at
+                FROM attachments WHERE id = ?
+                """, (rs, row) -> new AttachmentResponse(rs.getObject("id", UUID.class),
+                rs.getObject("task_id", UUID.class), rs.getObject("submission_id", UUID.class),
+                rs.getString("file_name"), rs.getString("content_type"), rs.getLong("file_size"),
+                rs.getObject("uploaded_by", UUID.class), rs.getTimestamp("uploaded_at").toInstant(),
+                "/api/v1/attachments/" + attachmentId + "/download"), attachmentId);
+        if (rows.isEmpty()) {
+            throw notFound("ATTACHMENT_NOT_FOUND", "Attachment was not found");
+        }
+        return rows.getFirst();
+    }
+
+    private static LabelResponse labelResponse(ResultSet rs, int row) throws SQLException {
+        return new LabelResponse(rs.getObject("id", UUID.class), rs.getObject("project_id", UUID.class),
+                rs.getString("name"), rs.getString("color"), rs.getTimestamp("created_at").toInstant());
+    }
+
+    public record AttachmentDownload(byte[] content, String fileName, String contentType) {
+    }
+
+    private record AttachmentRow(UUID id, UUID taskId, UUID submissionId, String fileName, String contentType,
+            long fileSize, UUID uploadedBy, java.time.Instant uploadedAt, String storageKey) {
     }
 
     private void awardStoryPoints(UUID submissionId, UUID taskId) {
@@ -403,10 +709,18 @@ public class TaskService {
         return rows.getFirst();
     }
 
-    private static SubmissionResponse submissionResponse(SubmissionRow row,
+    private SubmissionResponse submissionResponse(SubmissionRow row,
             List<ContributionAwardResponse> awards) {
         return new SubmissionResponse(row.id(), row.taskId(), row.submittedBy(), row.resultDescription(), row.status(),
-                row.reviewedBy(), row.reviewComment(), row.submittedAt(), row.reviewedAt(), awards);
+            row.reviewedBy(), row.reviewComment(), row.submittedAt(), row.reviewedAt(), awards,
+            listAttachments("submission_id", row.id()));
+    }
+
+    private TaskResponse requireTaskForActiveProjectMember(UUID actorId, UUID taskId) {
+        users.requireActive(actorId);
+        TaskRow row = findTask(taskId, false);
+        projects.requireActiveProjectMember(actorId, row.projectId());
+        return getTaskRow(taskId);
     }
 
     private TaskResponse requireTaskForMember(UUID actorId, UUID taskId) {
