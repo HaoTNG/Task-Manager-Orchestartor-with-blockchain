@@ -85,6 +85,25 @@ public class ProjectService {
         return getProjectRow(projectId, actorId);
     }
 
+    public ProjectDtos.Role getActiveProjectMemberRole(UUID userId, UUID projectId) {
+        requireActiveUser(userId);
+        List<ProjectDtos.Role> roles = jdbc.query("""
+                SELECT m.project_role
+                FROM memberships m
+                WHERE m.project_id = ? AND m.user_id = ? AND m.membership_status = 'ACTIVE'
+                """, (rs, row) -> ProjectDtos.Role.valueOf(rs.getString(1)), projectId, userId);
+        if (roles.isEmpty()) {
+            throw notFound("PROJECT_NOT_FOUND", "Active project membership was not found");
+        }
+        return roles.getFirst();
+    }
+
+    public ProjectDtos.Role requireActiveProjectMember(UUID userId, UUID projectId) {
+        ProjectDtos.Role role = getActiveProjectMemberRole(userId, projectId);
+        requireProjectActive(projectId);
+        return role;
+    }
+
     @Transactional
     public ProjectResponse update(UUID actorId, UUID projectId, UpdateProjectRequest request) {
         requireLeader(actorId, projectId, true);

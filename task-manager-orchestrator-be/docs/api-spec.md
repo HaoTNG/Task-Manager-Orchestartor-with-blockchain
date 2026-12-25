@@ -3,7 +3,7 @@
 Tiền tố chung: `/api/v1`. Định dạng: JSON (trừ upload/download tệp).  
 Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/auth/login`).
 
-> Auth/User và Project/Membership/Invitation endpoints đã được hiện thực. Các API nghiệp vụ khác vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
+> Auth/User, Project/Membership/Invitation và Task CRUD/assignment/workflow cơ bản đã được hiện thực. Submission, comments, labels, attachments, audit, reporting và notification vẫn là thiết kế. Không có endpoint cho blockchain, IPFS, quên mật khẩu qua email, lịch hay xuất PDF/CSV/ICS.
 
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`); password dài 8–72 UTF-8 bytes. Response không chứa hash mật khẩu.
@@ -53,6 +53,8 @@ Project/Membership/Invitation endpoints ở mục này đã được hiện th�
 - `POST /api/v1/submissions/{submissionId}/attachments` — Đính kèm thêm tệp vào bài nộp.
 - `POST /api/v1/submissions/{submissionId}/review` — Review submission `PENDING` một lần: duyệt (`APPROVED`, task sang `DONE`) hoặc từ chối (`REJECTED`, bắt buộc lý do, task quay về `IN_PROGRESS`) (`LEADER`). Nộp lại tạo submission mới; lịch sử cũ được giữ.
 - `GET /api/v1/attachments/{attachmentId}/download` — Tải xuống tệp qua `StorageService` (kiểm tra quyền thành viên dự án).
+
+Các endpoint Task CRUD, member acceptance, assignment, status transition và claim đã được hiện thực. Task chỉ đọc được bởi thành viên active của project; mutation chỉ được phép khi project chưa archive. Chỉ `LEADER` tạo task gốc/chỉnh sửa/xóa task/phân công. Thành viên tạo sub-task, chỉ assignee có assignment active đã accepted mới được đổi trạng thái. Claim dùng row lock trên task và chỉ đổi `BACKLOG` sang `TODO` một lần. Submission, comments, labels, attachments và các endpoint còn lại trong mục này chưa được hiện thực.
 
 ## 5. Audit (`audit`)
 - `GET /api/v1/projects/{projectId}/audit-events` — Xem & lọc nhật ký hoạt động (`actorId`, `eventType`, `from`, `to`, phân trang).
