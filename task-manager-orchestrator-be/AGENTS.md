@@ -20,6 +20,12 @@
 ## 2. Phân quyền công việc (Task Permissions)
 - **Trưởng nhóm (`LEADER`):** tạo/sửa/xóa task gốc (và quản lý task trong dự án), phân công thành viên, thiết lập Priority / Deadline / Story Point, xem xét và phê duyệt/từ chối bài nộp.
 - **Thành viên (`MEMBER`):** không tạo/xóa task gốc; **được** tạo sub-task (`parent_task_id IS NOT NULL`), tự nhận việc từ Backlog, cập nhật trạng thái việc được giao (`To Do → In Progress → In Review`), bình luận, gắn nhãn, đính kèm tệp và nộp bài.
+- Workflow cố định: `BACKLOG → TODO → IN_PROGRESS → IN_REVIEW → DONE`; claim đưa task sang `TODO`; leader duyệt mới đưa task sang `DONE`. Từ chối bài nộp yêu cầu lý do, giữ submission cũ, đưa task về `IN_PROGRESS`; nộp lại tạo submission mới.
+- Task có trạng thái chung khi nhiều người được giao; mỗi assignment có acceptance riêng. Chỉ assignment active đã accepted mới được member cập nhật trạng thái/nộp bài. Claim phải nguyên tử; request tranh chấp thất bại nhận `409 Conflict`.
+- Story Point chỉ được award sau khi leader duyệt; chia đều cho assignee đã accepted tại thời điểm duyệt, lưu snapshot award gắn submission, không cộng lặp. Giá trị cho phép: `NULL` hoặc `{1, 2, 3, 5, 8, 13, 21}`.
+- Project dùng workflow cố định, không triển khai milestone/sprint tùy biến trong MVP. Archive project thay vì xóa cứng. Task có lịch sử/submission không xóa cứng.
+- Invitation token phải ngẫu nhiên, dùng một lần, chỉ lưu hash, có expiry và redeem bởi tài khoản có email khớp.
+- JWT stateless; logout ở client xóa token. Notification MVP lưu DB/polling; reminder deadline một lần trước hạn 24 giờ, có chống gửi trùng.
 - Mọi kiểm tra phân quyền **phải thực thi ở Backend**.
 
 ## 3. Ranh giới module (Modular Monolith)
@@ -40,6 +46,7 @@ Quy tắc: không truy cập trực tiếp Repository của module khác; giao t
 - Package/class theo chuẩn Java; JSON response dùng camelCase; bảng/cột DB dùng `snake_case`.
 - Không hard-code secret; đọc qua biến môi trường (`application.yml` + `.env.example`).
 - Migration đặt tại `src/main/resources/db/migration/` theo chuẩn Flyway (`V1__init.sql`, `V2__...sql`). Không sửa migration đã merge vào `main`.
+- Flyway là nguồn chuẩn của schema; giữ `spring.jpa.hibernate.ddl-auto=none` và không phụ thuộc Hibernate tự tạo bảng.
 - Khi cần đọc tài liệu thiết kế: xem [docs/requirements-mvp.md](docs/requirements-mvp.md), [docs/erd-mvp.md](docs/erd-mvp.md), [docs/api-spec.md](docs/api-spec.md).
 
 ## 5. Quy ước nhánh & commit

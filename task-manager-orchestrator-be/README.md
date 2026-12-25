@@ -36,4 +36,4 @@ Backend MVP (Spring Boot Modular Monolith) cho **Hệ thống quản lý công v
    docker compose --profile full up --build
    ```
 
-> **Ghi chú:** Ở giai đoạn dựng khung chưa có endpoint nghiệp vụ và chưa có `V1__init.sql` nên `JPA_DDL_AUTO` mặc định là `none`.
+> **Ghi chú:** Backend đang được triển khai theo từng lát cắt trên feature branch. Migration `V1__init.sql` tạo schema MVP; Hibernate DDL vẫn để `none`, Flyway là nguồn quản lý schema. Các endpoint nghiệp vụ sẽ được bổ sung theo module và đặc tả MVP.

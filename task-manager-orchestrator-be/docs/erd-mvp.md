@@ -1,6 +1,6 @@
 # ERD đề xuất cho MVP (PostgreSQL)
 
-> **Lưu ý:** Chưa tạo file migration `V1__init.sql` ở giai đoạn dựng khung. Khi triển khai sẽ hiện thực bằng Flyway tại `src/main/resources/db/migration/`. Không tạo các bảng blockchain (`blockchain_audit_record`, `snapshot`, `blockchain_transaction`, `verification_result`).
+> **Lưu ý:** Đây là ERD khái niệm. Schema triển khai và các ràng buộc chi tiết được định nghĩa trong Flyway migration `src/main/resources/db/migration/V1__init.sql`. Không tạo các bảng blockchain (`blockchain_audit_record`, `snapshot`, `blockchain_transaction`, `verification_result`).
 
 ```mermaid
 erDiagram
@@ -152,9 +152,23 @@ erDiagram
     }
 ```
 
-## Ràng buộc quan trọng cần tạo khi viết Flyway
+## Ràng buộc quan trọng được áp dụng trong Flyway V1
 1. `users.email` và `users.username`: `UNIQUE`.
 2. `attachments`: `CHECK ((task_id IS NOT NULL) <> (submission_id IS NOT NULL))` — bắt buộc gắn **đúng một** trong hai (`task` hoặc `submission`).
 3. `tasks`: `deadline` và `story_point` cho phép `NULL`.
 4. `users`: xóa tài khoản dùng `is_active = false`, `deactivated_at = now()`, không xóa cứng để giữ khóa ngoại từ `audit_events`, `task_submissions`, `task_comments`.
 5. `tasks` tự nhận từ Backlog: dùng khóa lạc quan (`@Version`) hoặc câu lệnh `UPDATE` có điều kiện để tránh 2 thành viên nhận trùng.
+
+## Bổ sung trong schema MVP đã chốt
+
+Migration V1 triển khai thêm các dữ liệu phục vụ quy tắc nghiệp vụ mà ERD khái niệm chưa thể hiện đầy đủ:
+
+- `project_invitations`: email/role được mời, hash token, trạng thái, hạn dùng, người mời/người nhận và thời điểm phản hồi/thu hồi. Token thô không lưu trong DB.
+- `task_assignments`: `assignment_status` (active/removed), xác nhận riêng từng assignee và các mốc giao/nhận; trạng thái task vẫn dùng chung.
+- `tasks.version` và `tasks.deleted_at`: hỗ trợ optimistic locking và soft-delete task.
+- `task_submissions`: nhiều lần nộp theo thời gian, nhưng unique partial index chỉ cho phép một submission `PENDING` trên mỗi task.
+- `submission_contribution_awards`: snapshot điểm đã chia cho từng user theo submission được duyệt; unique theo submission/user để tránh cộng lặp.
+- `task_deadline_reminders`: một lần nhắc 24 giờ trước hạn cho mỗi task/user, hỗ trợ xử lý idempotent.
+- Unique index trên `lower(username)`, `lower(email)` và `lower(labels.name)` để tránh trùng không phân biệt hoa thường.
+
+Các quy tắc chuyển trạng thái, quyền truy cập, bảo đảm lời mời đúng email và invariant “project luôn có leader” phải được thực thi ở tầng service/transaction; constraint SQL không thay thế authorization trong backend.

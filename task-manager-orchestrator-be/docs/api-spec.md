@@ -8,7 +8,7 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 ## 1. Auth (`auth`)
 - `POST /api/v1/auth/register` — Đăng ký tài khoản (`username`, `email`, `fullname`, `password`, `phoneNumber`, `address`).
 - `POST /api/v1/auth/login` — Đăng nhập bằng `email` hoặc `username` + `password`, trả về JWT.
-- `POST /api/v1/auth/logout` — Đăng xuất (phía client hủy token / thu hồi nếu cần).
+- `POST /api/v1/auth/logout` — Đăng xuất phía client (xóa JWT); MVP dùng JWT stateless nên token còn hiệu lực đến khi hết hạn.
 
 ## 2. User (`user`)
 - `GET /api/v1/users/me` — Xem hồ sơ cá nhân.
@@ -23,10 +23,12 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `PATCH /api/v1/projects/{projectId}` — Sửa thông tin/cấu hình dự án (`LEADER`).
 - `POST /api/v1/projects/{projectId}/archive` — Lưu trữ dự án (`LEADER`).
 - `GET /api/v1/projects/{projectId}/members` — Danh sách thành viên.
-- `POST /api/v1/projects/{projectId}/members` — Thêm thành viên trực tiếp hoặc mời (`LEADER`).
+- `POST /api/v1/projects/{projectId}/members` — Thêm thành viên trực tiếp đã có tài khoản (`LEADER`).
 - `PATCH /api/v1/projects/{projectId}/members/{userId}/role` — Đổi vai trò `LEADER`/`MEMBER` (`LEADER`).
-- `POST /api/v1/projects/{projectId}/invitations/accept` — Chấp nhận lời mời.
-- `POST /api/v1/projects/{projectId}/invitations/decline` — Từ chối lời mời.
+- `POST /api/v1/projects/{projectId}/invitations` — Tạo lời mời cho email và role; trả token một lần để gửi cho người được mời (`LEADER`).
+- `POST /api/v1/projects/{projectId}/invitations/accept` — Chấp nhận lời mời hợp lệ; yêu cầu đăng nhập bằng đúng email được mời.
+- `POST /api/v1/projects/{projectId}/invitations/decline` — Từ chối lời mời hợp lệ.
+- `DELETE /api/v1/projects/{projectId}/invitations/{invitationId}` — Thu hồi lời mời đang chờ (`LEADER`).
 
 ## 4. Task (`task`) & Storage (`storage`)
 - `GET /api/v1/projects/{projectId}/tasks` — Danh sách task (lọc theo status, priority, assignee, label, backlog, view Kanban/List).
@@ -34,9 +36,9 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `GET /api/v1/tasks/{taskId}` — Chi tiết task (gồm sub-tasks, assignments, labels, comments, attachments, submissions).
 - `PATCH /api/v1/tasks/{taskId}` — Sửa thông tin task (`LEADER`); thành viên cập nhật trạng thái việc được giao qua endpoint status.
 - `DELETE /api/v1/tasks/{taskId}` — Xóa task (`LEADER`).
-- `PATCH /api/v1/tasks/{taskId}/status` — Cập nhật trạng thái (`To Do → In Progress → In Review`).
+- `PATCH /api/v1/tasks/{taskId}/status` — Cập nhật trạng thái theo workflow cố định `BACKLOG → TODO → IN_PROGRESS → IN_REVIEW → DONE`; member chỉ cập nhật task có assignment active đã accepted và không thể tự chuyển sang `DONE`.
 - `POST /api/v1/tasks/{taskId}/assignments` — Phân công 1 hoặc nhiều thành viên (`LEADER`).
-- `POST /api/v1/tasks/{taskId}/claim` — Tự nhận việc từ Backlog (xử lý đồng thời).
+- `POST /api/v1/tasks/{taskId}/claim` — Claim nguyên tử task `BACKLOG`; task chuyển sang `TODO`. Một request thắng, request cạnh tranh nhận `409 Conflict`.
 - `POST /api/v1/tasks/{taskId}/accept` — Xác nhận tiếp nhận việc được giao.
 - `POST /api/v1/tasks/{taskId}/comments` — Thêm bình luận.
 - `GET /api/v1/projects/{projectId}/labels` — Danh sách nhãn dự án.
@@ -45,7 +47,7 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `POST /api/v1/tasks/{taskId}/attachments` — Tải lên tệp tham khảo cho task (multipart, ≤ 25 MB).
 - `POST /api/v1/tasks/{taskId}/submissions` — Nộp bài (kèm mô tả & tệp bàn giao tùy chọn).
 - `POST /api/v1/submissions/{submissionId}/attachments` — Đính kèm thêm tệp vào bài nộp.
-- `POST /api/v1/submissions/{submissionId}/review` — Phê duyệt (`APPROVED`) hoặc từ chối (`REJECTED` kèm lý do) (`LEADER`).
+- `POST /api/v1/submissions/{submissionId}/review` — Review submission `PENDING` một lần: duyệt (`APPROVED`, task sang `DONE`) hoặc từ chối (`REJECTED`, bắt buộc lý do, task quay về `IN_PROGRESS`) (`LEADER`). Nộp lại tạo submission mới; lịch sử cũ được giữ.
 - `GET /api/v1/attachments/{attachmentId}/download` — Tải xuống tệp qua `StorageService` (kiểm tra quyền thành viên dự án).
 
 ## 5. Audit (`audit`)
@@ -59,3 +61,12 @@ Xác thực: `Authorization: Bearer <JWT>` (ngoại trừ `/auth/register`, `/au
 - `GET /api/v1/notifications` — Danh sách thông báo cá nhân.
 - `PATCH /api/v1/notifications/{notificationId}/read` — Đánh dấu đã đọc.
 - `POST /api/v1/notifications/read-all` — Đánh dấu tất cả đã đọc.
+
+## 8. Quy tắc giao dịch và trạng thái
+- Mọi mutation kiểm tra membership/role ở backend; project được archive thì không nhận mutation nghiệp vụ mới.
+- Một task có trạng thái chung cho mọi assignee. Assignment có trạng thái xác nhận riêng; chỉ assignment active đã accepted được cập nhật tiến độ và nộp bài.
+- Từ chối submission không sửa bản ghi cũ và phải tạo lại task ở `IN_PROGRESS`; mỗi task tối đa một submission `PENDING`.
+- Contribution Story Point phát sinh đúng một lần khi duyệt; điểm chia đều cho assignment đã accepted và được lưu thành award gắn với submission.
+- Invite token ngẫu nhiên chỉ dùng một lần; chỉ lưu hash, có hạn dùng, gắn email/project/role và phải được redeem bởi tài khoản có email khớp.
+- Deadline reminder được tạo một lần cho mỗi task/người nhận tại mốc 24 giờ trước hạn; thao tác tạo/gửi phải idempotent.
+- Upload giới hạn 25 MiB mỗi file. Download kiểm tra user còn là thành viên active của project chứa task/submission.

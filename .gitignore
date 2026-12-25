@@ -1,6 +1,6 @@
 # Local agent instructions (keep out of the public repository)
 /agent_script.md
-
+report_datn.pdf
 # Environment files and secrets
 .env
 .env.*
