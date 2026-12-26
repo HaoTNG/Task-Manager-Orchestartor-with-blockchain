@@ -21,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -209,7 +210,8 @@ public class ProjectService {
                     INSERT INTO project_invitations
                         (id, project_id, invited_email, invited_role, token_hash, invited_by, expires_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, invitationId, projectId, email, request.role().name(), hash, actor.getId(), expiresAt);
+                    """, invitationId, projectId, email, request.role().name(), hash, actor.getId(),
+                    Timestamp.from(expiresAt));
         } catch (DuplicateKeyException exception) {
             throw conflict("INVITATION_PENDING", "A pending invitation already exists for this email");
         }

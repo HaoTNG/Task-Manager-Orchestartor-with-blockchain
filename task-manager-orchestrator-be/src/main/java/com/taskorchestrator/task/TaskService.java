@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -90,7 +91,7 @@ public class TaskService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, taskId, projectId, request.parentTaskId(), title, clean(request.description()),
                 request.priority() == null ? Priority.MEDIUM.name() : request.priority().name(),
-                request.deadline(), request.storyPoint(), actorId);
+                timestamp(request.deadline()), request.storyPoint(), actorId);
             audit.record(projectId, taskId, actorId, "TASK_CREATED", "Created task: " + title,
                 Map.of("title", title, "parentTaskId", request.parentTaskId() == null ? "" : request.parentTaskId()));
         return getTaskRow(taskId);
@@ -168,7 +169,7 @@ public class TaskService {
                 UPDATE tasks SET title = ?, description = ?, priority = ?, deadline = ?, story_point = ?,
                                  updated_at = now(), version = version + 1
                 WHERE id = ? AND deleted_at IS NULL
-                """, title, description, priority.name(), deadline, storyPoint, taskId);
+                """, title, description, priority.name(), timestamp(deadline), storyPoint, taskId);
             audit.record(current.projectId(), taskId, actorId, "TASK_UPDATED", "Updated task: " + title,
                 Map.of("title", title));
         return getTaskRow(taskId);
@@ -823,6 +824,10 @@ public class TaskService {
         }
         String cleaned = value.trim();
         return cleaned.isEmpty() ? null : cleaned;
+    }
+
+    private static Timestamp timestamp(java.time.Instant value) {
+        return value == null ? null : Timestamp.from(value);
     }
 
     private static ApiException badRequest(String code, String message) {

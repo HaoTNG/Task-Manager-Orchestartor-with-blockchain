@@ -6,6 +6,7 @@ import com.taskorchestrator.notification.NotificationDtos.NotificationResponse;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -120,7 +121,7 @@ public class NotificationService {
                 ORDER BY t.deadline, t.id, a.assigned_to
                 """, (rs, row) -> new ReminderCandidate(rs.getObject("task_id", UUID.class),
                 rs.getObject("project_id", UUID.class), rs.getString("title"),
-                rs.getObject("assigned_to", UUID.class), rs.getTimestamp("deadline").toInstant()), now);
+                rs.getObject("assigned_to", UUID.class), rs.getTimestamp("deadline").toInstant()), Timestamp.from(now));
         for (ReminderCandidate candidate : candidates) {
             Instant reminderAt = candidate.deadline().minusSeconds(REMINDER_LEAD_SECONDS);
             String sql = """
@@ -128,8 +129,8 @@ public class NotificationService {
                     VALUES (?, ?, ?, ?, ?)
                     """ + (postgres ? " ON CONFLICT (task_id, user_id, deadline_at) DO NOTHING" : "");
             try {
-                jdbc.update(sql, UUID.randomUUID(), candidate.taskId(), candidate.userId(), candidate.deadline(),
-                        reminderAt);
+                jdbc.update(sql, UUID.randomUUID(), candidate.taskId(), candidate.userId(),
+                    Timestamp.from(candidate.deadline()), Timestamp.from(reminderAt));
             } catch (DuplicateKeyException exception) {
                 if (postgres) {
                     throw exception;
@@ -153,14 +154,14 @@ public class NotificationService {
                 """, (rs, row) -> new DueReminder(rs.getObject("id", UUID.class),
                 rs.getObject("task_id", UUID.class), rs.getObject("user_id", UUID.class),
                 rs.getTimestamp("deadline_at").toInstant(), rs.getObject("project_id", UUID.class),
-                rs.getString("title")), now, now);
+                rs.getString("title")), Timestamp.from(now), Timestamp.from(now));
         for (DueReminder reminder : due) {
             String key = "DEADLINE_REMINDER:" + reminder.taskId() + ":" + reminder.userId() + ":"
                     + reminder.deadline().toEpochMilli();
             notifyUser(reminder.userId(), reminder.projectId(), reminder.taskId(), "DEADLINE_REMINDER",
                     "Task deadline in 24 hours", "Task '%s' is due within 24 hours.".formatted(reminder.title()), key);
             jdbc.update("UPDATE task_deadline_reminders SET sent_at = ? WHERE id = ? AND sent_at IS NULL",
-                    now, reminder.id());
+                    Timestamp.from(now), reminder.id());
         }
 
         jdbc.update("""
@@ -173,7 +174,7 @@ public class NotificationService {
                     WHERE t.id = r.task_id AND t.deadline = r.deadline_at AND t.deleted_at IS NULL
                       AND t.status <> 'DONE' AND a.assigned_to = r.user_id AND a.assignment_status = 'ACTIVE'
                 ))
-                """, now, now);
+                """, Timestamp.from(now), Timestamp.from(now));
     }
 
     private static NotificationResponse notificationResponse(ResultSet rs, int row) throws SQLException {

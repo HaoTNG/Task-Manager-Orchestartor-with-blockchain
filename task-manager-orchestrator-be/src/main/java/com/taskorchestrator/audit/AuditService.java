@@ -8,6 +8,7 @@ import com.taskorchestrator.audit.AuditDtos.AuditPage;
 import com.taskorchestrator.common.ApiException;
 import com.taskorchestrator.project.ProjectService;
 import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -53,11 +54,11 @@ public class AuditService {
         }
         if (from != null) {
             where.append(" AND occurred_at >= ?");
-            args.add(from);
+            args.add(Timestamp.from(from));
         }
         if (to != null) {
             where.append(" AND occurred_at <= ?");
-            args.add(to);
+            args.add(Timestamp.from(to));
         }
         Long total = jdbc.queryForObject("SELECT count(*) FROM audit_events" + where, Long.class, args.toArray());
         args.add(size);

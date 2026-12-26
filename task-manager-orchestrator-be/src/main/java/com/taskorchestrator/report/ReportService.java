@@ -9,6 +9,7 @@ import com.taskorchestrator.report.ReportDtos.MemberContribution;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -53,7 +54,7 @@ public class ReportService {
         long overdueTasks = jdbc.queryForObject("""
                 SELECT count(*) FROM tasks
                 WHERE project_id = ? AND deleted_at IS NULL AND status <> 'DONE' AND deadline < ?
-                """, Long.class, projectId, now);
+                """, Long.class, projectId, Timestamp.from(now));
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         Instant startOfToday = today.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant startOfTomorrow = today.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
@@ -64,7 +65,7 @@ public class ReportService {
                          deadline, title, id
                 """, (rs, row) -> new DashboardTask(rs.getObject("id", UUID.class), rs.getString("title"),
                 rs.getString("status"), rs.getString("priority"), instantOrNull(rs, "deadline")),
-                projectId, startOfToday, startOfTomorrow);
+                projectId, Timestamp.from(startOfToday), Timestamp.from(startOfTomorrow));
         var recentActivity = audit.list(actorId, projectId, null, null, null, null, 0, RECENT_ACTIVITY_LIMIT).content();
         return new DashboardResponse(projectId, totalTasks, openTasks, overdueTasks, tasksByStatus,
                 todayTasks, recentActivity);
