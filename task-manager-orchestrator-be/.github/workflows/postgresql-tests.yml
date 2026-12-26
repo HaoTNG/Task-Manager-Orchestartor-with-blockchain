@@ -1,0 +1,41 @@
+name: PostgreSQL integration tests
+
+on:
+  push:
+    branches: [main, test]
+  pull_request:
+    branches: [main, test]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: task_orchestrator_test
+          POSTGRES_USER: task_user
+          POSTGRES_PASSWORD: test-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U task_user -d task_orchestrator_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DB_URL: jdbc:postgresql://localhost:5432/task_orchestrator_test
+      TEST_DB_USERNAME: task_user
+      TEST_DB_PASSWORD: test-only-password
+      JWT_SECRET: ci-only-jwt-signing-secret-at-least-32-bytes
+      JWT_EXPIRATION_MS: 3600000
+      CORS_ALLOWED_ORIGINS: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run PostgreSQL integration tests
+        run: mvn --batch-mode --no-transfer-progress verify

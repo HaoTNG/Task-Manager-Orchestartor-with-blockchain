@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/task_orchestrator_test}
+    username: ${DB_USERNAME:task_user}
+    password: ${DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+app:
+  notifications:
+    scheduling-enabled: false
+  jwt:
+    secret: ${JWT_SECRET:test-only-secret-key-that-is-at-least-32-bytes-long}
+    expiration-ms: 3600000
+  cors:
+    allowed-origins: http://localhost:5173
+  storage:
+    directory: ./target/test-uploads

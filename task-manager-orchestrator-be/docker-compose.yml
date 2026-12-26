@@ -2,44 +2,68 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: task-orchestrator-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-task_orchestrator}
       POSTGRES_USER: ${POSTGRES_USER:-task_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - task_orchestrator_pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-task_user} -d ${POSTGRES_DB:-task_orchestrator}"]
       interval: 5s
-      timeout: 5s
-      retries: 10
+      timeout: 3s
+      retries: 20
 
-  be:
+  backend:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: task-orchestrator-be
-    depends_on:
-      postgres:
-        condition: service_healthy
+    image: task-manager-orchestrator-be:local
+    container_name: task-orchestrator-api
+    restart: unless-stopped
     environment:
       SERVER_PORT: 8080
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-task_orchestrator}
       DB_USERNAME: ${POSTGRES_USER:-task_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_only}
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to a random value of at least 32 bytes in .env}
-      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your local .env}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-3600000}
       STORAGE_LOCAL_ROOT: /app/uploads
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      NOTIFICATION_SCHEDULING_ENABLED: ${NOTIFICATION_SCHEDULING_ENABLED:-true}
+      NOTIFICATION_REMINDER_SCAN_INTERVAL_MS: ${NOTIFICATION_REMINDER_SCAN_INTERVAL_MS:-60000}
     ports:
       - "${SERVER_PORT:-8080}:8080"
     volumes:
-      - be_uploads:/app/uploads
-    profiles:
-      - full
+      - task_orchestrator_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/actuator/health"]
+      interval: 15s
+      timeout: 3s
+      start_period: 45s
+      retries: 5
+
+  frontend:
+    build:
+      context: ../task-manager-orchestrator-fe
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080/api/v1}
+    image: task-manager-orchestrator-fe:local
+    container_name: task-orchestrator-web
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
-  postgres_data:
-  be_uploads:
+  task_orchestrator_pgdata:
+  task_orchestrator_uploads:

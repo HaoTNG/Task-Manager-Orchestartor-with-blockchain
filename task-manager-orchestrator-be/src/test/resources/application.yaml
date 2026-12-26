@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:orchestrator_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: create-drop
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: false
+app:
+  notifications:
+    scheduling-enabled: false
+  jwt:
+    secret: test-only-secret-key-that-is-at-least-32-bytes-long
+    expiration-ms: 3600000
+  cors:
+    allowed-origins: http://localhost:5173
+  storage:
+    directory: ./target/test-uploads
